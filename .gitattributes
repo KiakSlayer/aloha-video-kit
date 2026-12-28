@@ -1,0 +1,7 @@
+# the scripts must keep Mac line endings on Windows, or Git Bash cannot run them
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
+*.ttf binary
+*.svg -text

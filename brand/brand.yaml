@@ -1,0 +1,31 @@
+schema_version: 1
+slug: aloha
+name: ALOHA Marketplace
+one_liner: "The secondhand marketplace Thais can trust. Buy and sell secondhand, no gamble."
+tagline: "ซื้อ-ขายของมือสอง ไม่ต้องลุ้น"
+archetype: "Everyman, with Caregiver as support"
+status: active           # approved by Kiak, 2026-12-17
+stage: early
+industry: "Secondhand marketplace (recommerce), Thailand"
+languages: [th, en]
+links:
+  domain: alohamarketplace.app
+  repo: ""
+created: 2026-12-17
+updated: 2026-12-22
+version: 4.0             # CI version. 4.0 = teal became deep sea blue. Brandbook v2.0 (Nov 2026) came before it
+artifacts:
+  context: true
+  naming: false          # the name is settled. Naming rules are in architecture.md
+  strategy: true
+  architecture: true
+  identity: true
+  voice: true
+  messaging: true
+  positioning: true
+  audience: true
+  competitors: true
+  story: true
+  guidelines: true
+  audit: false           # website audit is parked in later/
+  mod: false

@@ -1,0 +1,135 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Aloha Montage · style frame</title>
+<style>
+@font-face{font-family:K;src:url(fonts/Kanit-Bold.ttf) format('truetype');font-weight:700}
+@font-face{font-family:K;src:url(fonts/Kanit-SemiBold.ttf) format('truetype');font-weight:600}
+html,body{margin:0;background:#10292d;overflow:hidden}
+canvas{display:block}
+</style></head><body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script type="module">
+// Aloha Montage style frame. Techniques from Constructivist Montage (kino-montage) in Lemo-Opuscar (MIT).
+// ?base=1 renders the same frame with the base style's palette (red / warm ink / warm paper) for comparison.
+import { clamp, lerp, seg, eo, eio, hash, mulberry } from '/core/lib.js';
+
+const BASE = new URLSearchParams(location.search).get('base') === '1';
+const W = 1080, H = 1920, FPS = 30;
+const P = BASE
+  ? { ACC: '#D52B1E', INK: '#141210', PAPER: '#EDE4D0', KEY: '#D52B1E', KEYTXT: '#EDE4D0' }
+  : { ACC: '#055c85', INK: '#10292d', PAPER: '#EEF3F1', KEY: '#fccf18', KEYTXT: '#10292d' };
+const { ACC, INK, PAPER } = P;
+const TH = -18 * Math.PI / 180;                 // the shared axis
+const DUR = 4;
+const cv = document.getElementById('c'), cx = cv.getContext('2d');
+
+// ---------------------------------------------------------------- assets
+const img = src => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = src; });
+const shoe = await img('assets/sneakers_2.svg');
+await document.fonts.load('700 100px K'); await document.fonts.load('600 50px K');
+
+// the print grade: luminance -> percentile stretch -> S-curve -> ink..paper (one function for every picture)
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function printGrade(im, w, h, lo = .8, hi = 99.4, s = .32) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(im, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h), px = d.data, n = w * h, L = new Float32Array(n), hist = new Uint32Array(256);
+  for (let i = 0; i < n; i++) { const v = .2126 * px[i * 4] + .7152 * px[i * 4 + 1] + .0722 * px[i * 4 + 2]; L[i] = v; hist[v | 0]++; }
+  const pct = q => { let acc = 0; for (let k = 0; k < 256; k++) { acc += hist[k]; if (acc >= n * q / 100) return k; } return 255; };
+  const a = pct(lo), b = Math.max(a + 1, pct(hi)), ink = hex(INK), pap = hex(PAPER);
+  for (let i = 0; i < n; i++) {
+    let x = clamp((L[i] - a) / (b - a)); x = clamp(x + s * (x - .5) * (1 - Math.abs(2 * x - 1)) * 2);
+    for (let ch = 0; ch < 3; ch++) px[i * 4 + ch] = ink[ch] + (pap[ch] - ink[ch]) * x;
+  }
+  g.putImageData(d, 0, 0); return c;
+}
+const shoeP = shoe ? printGrade(shoe, 1440, 810) : null;
+
+// paper fibre, fixed and seeded, multiplied over everything
+const fibre = document.createElement('canvas'); fibre.width = W; fibre.height = H;
+{ const f = fibre.getContext('2d'), d = f.createImageData(W, H), r = mulberry(2026);
+  for (let i = 0; i < W * H; i++) { const v = 238 + r() * 17 - (r() < .002 ? 50 : 0); d.data[i * 4] = v; d.data[i * 4 + 1] = v; d.data[i * 4 + 2] = v; d.data[i * 4 + 3] = 255; }
+  f.putImageData(d, 0, 0); }
+
+// ---------------------------------------------------------------- helpers (after kino-montage)
+let TX = [];
+function poly(pts) { cx.beginPath(); pts.forEach(([x, y], i) => i ? cx.lineTo(x, y) : cx.moveTo(x, y)); cx.closePath(); }
+function withClip(pts, fn) { cx.save(); poly(pts); cx.clip(); fn(); cx.restore(); }
+function band(x, y, L, T_, a, fill) { cx.save(); cx.translate(x, y); cx.rotate(a); cx.fillStyle = fill; cx.fillRect(-L / 2, -T_ / 2, L, T_); cx.restore(); }
+const slam = (t, t0, d = .12) => 1 - eo(seg(t, t0, t0 + d));
+function cover(im, x, y, w, h, fx = .5, fy = .5, zoom = 1) {
+  if (!im) { cx.fillStyle = '#888'; cx.fillRect(x, y, w, h); return; }
+  const s = Math.max(w / im.width, h / im.height) * zoom, dw = im.width * s, dh = im.height * s;
+  cx.drawImage(im, clamp(x + w / 2 - fx * dw, x + w - dw, x), clamp(y + h / 2 - fy * dh, y + h - dh, y), dw, dh);
+}
+function txt(id, s, x, y, o = {}) {
+  const size = o.size || 60, wt = o.wt || 700;
+  cx.save(); cx.translate(x, y); cx.rotate(o.ang || 0);
+  cx.font = `${wt} ${size}px K`; cx.letterSpacing = (o.ls || 0) + 'px'; cx.textBaseline = 'alphabetic';
+  const tw = cx.measureText(s).width, asc = size * .98, desc = size * .36, pad = o.pad ?? 0;
+  const ax = o.align === 'right' ? -tw : o.align === 'center' ? -tw / 2 : 0;
+  if (o.bg) { cx.fillStyle = o.bg; cx.fillRect(ax - pad, -asc - pad * .6, tw + pad * 2, asc + desc + pad * 1.2); }
+  cx.fillStyle = o.fill || INK; cx.fillText(s, ax, 0);
+  const tr = cx.getTransform(), pts = [[ax, -asc], [ax + tw, -asc], [ax, desc], [ax + tw, desc]].map(([u, v]) => [tr.a * u + tr.c * v + tr.e, tr.b * u + tr.d * v + tr.f]);
+  cx.restore();
+  const box = { x0: Math.min(...pts.map(p => p[0])), y0: Math.min(...pts.map(p => p[1])), x1: Math.max(...pts.map(p => p[0])), y1: Math.max(...pts.map(p => p[1])), w: tw };
+  if (id) TX.push({ id, text: s, ...box });
+  return box;
+}
+function tag(s, x, y, o = {}) { txt(null, s, x, y, { size: o.size || 26, wt: 600, fill: o.fill || PAPER, bg: o.bg || INK, pad: 10, ls: 2, align: o.align, ang: o.ang }); }
+// a point on a band's centre line (x along the frame), offset d along the normal
+const onAxis = (c, x, d = 0) => [x - Math.sin(TH) * d, c[1] + Math.tan(TH) * (x - c[0]) + Math.cos(TH) * d];
+
+// ---------------------------------------------------------------- the frame: tip 2 of "sell the old pair"
+const BAND = { c: [540, 1000], T: 180 };
+function scene(t) {
+  cx.fillStyle = PAPER; cx.fillRect(0, 0, W, H);
+  // the window, cut to the band's top edge, holding the printed product
+  const yb = x => onAxis(BAND.c, x)[1] - BAND.T / 2 / Math.cos(TH);
+  const yt = x => 700 + Math.tan(TH) * x;
+  const wo = slam(t, .25, .16) * 1300, ox = wo * Math.cos(TH), oy = wo * Math.sin(TH);
+  const win = [[0 + ox, yt(0) + oy], [W + ox, yt(W) + oy], [W + ox, yb(W) + oy], [0 + ox, yb(0) + oy]];
+  withClip(win, () => cover(shoeP, ox - 40, yt(W) + oy - 60, W + 80, yb(0) - yt(W) + 120, .5, .5, 1.02 + t * .01));
+  band(W / 2 + ox, yt(W / 2) + oy, 2600, 14, TH, INK);          // the window's top edge, a printed rule
+  // the marker: an annotation ellipse drawn round the heel, a leader to the note
+  if (t >= .9) {
+    const p = eo(seg(t, .9, 1.3)), ex = 905, ey = 640;
+    cx.strokeStyle = ACC; cx.lineWidth = 12; cx.lineCap = 'round';
+    cx.beginPath(); cx.ellipse(ex, ey, 130, 96, TH, -2.1, -2.1 + p * 2 * Math.PI * 1.05); cx.stroke();
+  }
+  // the beam under the window, then the accent band slamming along the axis
+  const bo = slam(t, 0, .22) * 2400;
+  band(BAND.c[0] - 260 + bo * Math.cos(TH), BAND.c[1] - 112 + bo * Math.sin(TH) + 84, 2600, 20, TH, INK);
+  band(BAND.c[0] - bo * Math.cos(TH), BAND.c[1] - bo * Math.sin(TH), 2600, BAND.T, TH, ACC);
+  if (t >= .5) {
+    const o = slam(t, .5, .12) * 900, [tx, ty] = onAxis(BAND.c, 70, 38);
+    txt('title', 'ถ่ายให้ครบมุม', tx - o * Math.cos(TH), ty - o * Math.sin(TH), { size: 112, fill: PAPER, ang: TH });
+  }
+  // the key number: one yellow block per screen (base: red block, paper digits)
+  const no = slam(t, .1, .1);
+  cx.fillStyle = P.KEY; cx.fillRect(60 - no * 700, 170, 430, 360);
+  txt('num', '02', 92 - no * 700, 480, { size: 330, fill: P.KEYTXT, ls: -8 });
+  if (t >= .35) { const o = slam(t, .35, .12) * 700; tag('4 ขั้นตอนลงขายคู่เก่า', 530 + o, 236, { size: 32 }); }
+  // the body as an ink block below the band
+  if (t >= .75) {
+    const o = slam(t, .75, .12) * 900;
+    txt('body', 'พื้น ส้น ป้ายไซซ์ด้านใน และกล่องถ้ามี', 70 - o, 1300, { size: 46, wt: 600, fill: PAPER, bg: INK, pad: 22 });
+  }
+  // the website on a girder (website promotion lives in the medium, not in a floating caption)
+  const go = slam(t, .6, .18) * 2400;
+  band(540 + go * Math.cos(TH), 1470 + go * Math.sin(TH), 2600, 92, TH, INK);
+  if (t >= .6) { const [ux, uy] = onAxis([540, 1470], 300, 26); txt('url', 'alohamarketplace.app', ux + go * Math.cos(TH), uy + go * Math.sin(TH), { size: 58, fill: PAPER, ang: TH, ls: 2 }); }
+}
+
+function render(t) {
+  TX = [];
+  cx.setTransform(1, 0, 0, 1, 0, 0);
+  scene(t);
+  cx.globalCompositeOperation = 'multiply'; cx.globalAlpha = .5; cx.drawImage(fibre, 0, 0); cx.globalAlpha = 1;
+  cx.globalCompositeOperation = 'source-over';
+}
+window.DUR = DUR; window.EV = [];
+window.render = render;
+window.TEXTS = t => { render(t); return TX; };
+window.READY = true;
+render(2.5);
+</script></body></html>

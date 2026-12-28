@@ -1,0 +1,11 @@
+Aloha Montage test film: "ได้คู่ใหม่แล้ว คู่เก่าล่ะ" (28.5 s)
+
+FONTS     Kanit Bold, Kanit SemiBold (Cadson Demak, SIL Open Font License 1.1), from _context/brand-assets/fonts
+SAMPLES   VS Chamber Orchestra: Community Edition and Versilian Community Sample Library (Versilian Studios), CC0
+PRODUCTS  sneakers_1/2/3 from the team's "Camera, Sneakers, Bag" folder
+WEBSITE   alohamarketplace.app search bar, captured 2026-12-07 (Aloha's own site)
+BRAND     ALOHA logo and the mascot น้อง Aloha, Aloha Marketplace, used untouched
+
+CODE      Page helpers, print grade, wipe and mix structure adapted from the Constructivist Montage
+          (kino-montage) demo in Lemo-Opuscar, github.com/lemomo-ai/lemo-opuscar, MIT License.
+          Rendered with Lemo-Opuscar core/render and core/audio (MIT).

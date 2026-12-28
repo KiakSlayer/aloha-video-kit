@@ -1,0 +1,463 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Aloha Montage · Escrow คืออะไร</title>
+<style>
+@font-face{font-family:K;src:url(fonts/Kanit-Bold.ttf) format('truetype');font-weight:700}
+@font-face{font-family:K;src:url(fonts/Kanit-SemiBold.ttf) format('truetype');font-weight:600}
+html,body{margin:0;background:#10292d;overflow:hidden}
+canvas{display:block}
+</style></head><body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script type="module">
+// Aloha Montage: a tips film on the 120 BPM grid, driven by content.json.
+// Techniques from Constructivist Montage (kino-montage) in Lemo-Opuscar (MIT).
+import { clamp, lerp, seg, eo, eio, back, hash, mulberry } from '/core/lib.js';
+
+// ============================================================ grid, palette, timeline
+const BPM = 120, BEAT = 60 / BPM;
+const W = 1080, H = 1920, FPS = 30;
+const ACC = '#055c85', INK = '#10292d', PAPER = '#EEF3F1', SUN = '#fccf18';
+const TH = -18 * Math.PI / 180;
+const C = await (await fetch('content.json')).json();
+const HOOK = 4, TIP = C.tipSeconds || 5, SIL = .5, END = 4;
+const N = C.tips.length;
+const T = { hook: 0, tips: HOOK, silence: HOOK + N * TIP, end: HOOK + N * TIP + SIL };
+const DUR = T.end + END;
+const tipStart = i => T.tips + i * TIP;
+const GRID = new URLSearchParams(location.search).get('grid') === '1';
+const cv = document.getElementById('c'), cx = cv.getContext('2d');
+
+// ============================================================ assets
+const img = src => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => { console.warn('optional missing ' + src); r(null); }; i.src = src; });
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+// the print grade: luminance -> percentile stretch -> S-curve -> ink..paper
+function printGrade(im, s = .32, lo = .8, hi = 99.4) {
+  const w = im.naturalWidth > 2000 ? 1440 : im.naturalWidth || 1440, h = Math.round(w * (im.naturalHeight || 810) / (im.naturalWidth || 1440));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(im, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h), px = d.data, n = w * h, L = new Float32Array(n), hist = new Uint32Array(256);
+  for (let i = 0; i < n; i++) { const v = .2126 * px[i * 4] + .7152 * px[i * 4 + 1] + .0722 * px[i * 4 + 2]; L[i] = v; hist[v | 0]++; }
+  const pct = q => { let a = 0; for (let k = 0; k < 256; k++) { a += hist[k]; if (a >= n * q / 100) return k; } return 255; };
+  const a = pct(lo), b = Math.max(a + 1, pct(hi)), ink = hex(INK), pap = hex(PAPER);
+  for (let i = 0; i < n; i++) {
+    let x = clamp((L[i] - a) / (b - a)); x = clamp(x + s * (x - .5) * (1 - Math.abs(2 * x - 1)) * 2);
+    for (let ch = 0; ch < 3; ch++) px[i * 4 + ch] = ink[ch] + (pap[ch] - ink[ch]) * x;
+  }
+  g.putImageData(d, 0, 0); return c;
+}
+const PR = {};
+for (const src of new Set([C.hook.image, ...C.tips.map(t => t.image)].filter(Boolean))) { const im = await img(src); PR[src] = im ? printGrade(im, .42, 2, 98.5) : null; }
+const siteIm = await img(C.end.site); const SITE = siteIm ? printGrade(siteIm, .18) : null;
+const LOGO = await img('assets/aloha-logo-stacked.png');      // never graded, never altered
+const MASCOT = await img('assets/aloha-mascot-unbox-transparent.png');
+await document.fonts.load('700 100px K'); await document.fonts.load('600 50px K');
+
+const fibre = document.createElement('canvas'); fibre.width = W; fibre.height = H;
+{ const f = fibre.getContext('2d'), d = f.createImageData(W, H), r = mulberry(2026);
+  for (let i = 0; i < W * H; i++) { const v = 238 + r() * 17 - (r() < .002 ? 50 : 0); d.data[i * 4] = v; d.data[i * 4 + 1] = v; d.data[i * 4 + 2] = v; d.data[i * 4 + 3] = 255; }
+  f.putImageData(d, 0, 0); }
+
+// ============================================================ helpers
+let TX = [];
+const frameNo = t => Math.floor(t * FPS + 1e-6);
+function poly(pts) { cx.beginPath(); pts.forEach(([x, y], i) => i ? cx.lineTo(x, y) : cx.moveTo(x, y)); cx.closePath(); }
+function withClip(pts, fn) { cx.save(); poly(pts); cx.clip(); fn(); cx.restore(); }
+function band(x, y, L, T_, a, fill) { cx.save(); cx.translate(x, y); cx.rotate(a); cx.fillStyle = fill; cx.fillRect(-L / 2, -T_ / 2, L, T_); cx.restore(); }
+const slam = (t, t0, d = .12) => 1 - eo(seg(t, t0, t0 + d));
+// cover-fit; returns the mapping so marks can be placed in image coordinates
+function cover(im, x, y, w, h, fx = .5, fy = .5, zoom = 1) {
+  if (!im) { cx.fillStyle = '#888'; cx.fillRect(x, y, w, h); return null; }
+  const s = Math.max(w / im.width, h / im.height) * zoom, dw = im.width * s, dh = im.height * s;
+  const ox = clamp(x + w / 2 - fx * dw, x + w - dw, x), oy = clamp(y + h / 2 - fy * dh, y + h - dh, y);
+  cx.drawImage(im, ox, oy, dw, dh);
+  return { ox, oy, dw, dh };
+}
+function measure(s, size, wt = 700, ls = 0) { cx.save(); cx.font = `${wt} ${size}px K`; cx.letterSpacing = ls + 'px'; const w = cx.measureText(s).width; cx.restore(); return w; }
+const fit = (s, maxW, start, min, wt = 700) => { let z = start; while (z > min && measure(s, z, wt) > maxW) z -= 2; return z; };
+function txt(id, s, x, y, o = {}) {
+  const size = o.size || 60, wt = o.wt || 700;
+  cx.save(); cx.translate(x, y); cx.rotate(o.ang || 0);
+  cx.font = `${wt} ${size}px K`; cx.letterSpacing = (o.ls || 0) + 'px'; cx.textBaseline = 'alphabetic';
+  const tw = cx.measureText(s).width, asc = size * .98, desc = size * .36, pad = o.pad ?? 0;
+  const ax = o.align === 'right' ? -tw : o.align === 'center' ? -tw / 2 : 0;
+  if (o.bg) { cx.fillStyle = o.bg; cx.fillRect(ax - pad, -asc - pad * .6, tw + pad * 2, asc + desc + pad * 1.2); }
+  cx.fillStyle = o.fill || INK; cx.fillText(s, ax, 0);
+  const tr = cx.getTransform(), pts = [[ax, -asc], [ax + tw, -asc], [ax, desc], [ax + tw, desc]].map(([u, v]) => [tr.a * u + tr.c * v + tr.e, tr.b * u + tr.d * v + tr.f]);
+  cx.restore();
+  const box = { x0: Math.min(...pts.map(p => p[0])), y0: Math.min(...pts.map(p => p[1])), x1: Math.max(...pts.map(p => p[0])), y1: Math.max(...pts.map(p => p[1])), w: tw };
+  if (id) TX.push({ id, text: s, ...box });
+  return box;
+}
+function reg(id, text, boxes) { TX.push({ id, text, x0: Math.min(...boxes.map(b => b.x0)), y0: Math.min(...boxes.map(b => b.y0)), x1: Math.max(...boxes.map(b => b.x1)), y1: Math.max(...boxes.map(b => b.y1)) }); }
+function tag(s, x, y, o = {}) { txt(null, s, x, y, { size: o.size || 26, wt: 600, fill: o.fill || PAPER, bg: o.bg || INK, pad: 10, ls: 2, align: o.align, ang: o.ang }); }
+const onAxis = (c, x, d = 0) => [x - Math.sin(TH) * d, c[1] + Math.tan(TH) * (x - c[0]) + Math.cos(TH) * d];
+function flash(t, t0, a = .6) { if (t >= t0 && t < t0 + 1.5 / FPS) { cx.fillStyle = `rgba(238,243,241,${a})`; cx.fillRect(0, 0, W, H); } }
+const HITS = [];
+function shake(t) {
+  let x = 0, y = 0;
+  for (const [th, amp] of HITS) { const d = t - th; if (d < 0 || d > .35) continue; const e = Math.exp(-d * 14) * amp; x += Math.sin(d * 90) * e; y += Math.cos(d * 77) * e * .7; }
+  return [x, y];
+}
+// blue wipe: a band at 72 degrees sweeps the frame; the next scene is revealed behind it
+const WIPES = [T.tips, tipStart(2)];
+const WIPE_A = 72 * Math.PI / 180;
+function wipeAt(t) { for (const w0 of WIPES) if (t >= w0 - .25 && t < w0) return [w0, (t - (w0 - .25)) / .25]; return null; }
+const wipeFront = p => lerp(-700, W + 700, eio(p));
+function wipeRegion(xc) { const dx = Math.cos(WIPE_A) / Math.sin(WIPE_A) * H / 2; return [[xc + dx, 0], [W + 3000, 0], [W + 3000, H], [xc - dx, H]]; }
+
+// ============================================================ shared pieces
+const BAND = { c: [540, 1000], T: 180 };
+const yb = x => onAxis(BAND.c, x)[1] - BAND.T / 2 / Math.cos(TH);
+const yt = x => 560 + Math.tan(TH) * x;
+const IMG = { x: -40, y: 300, w: 1160, h: 652 };       // where the product sits (image space -> screen)
+const at = (fx, fy, push = 1) => [540 + (IMG.x + fx * IMG.w - 540) * push, 640 + (IMG.y + fy * IMG.h - 640) * push];
+// the printed window cut to the band's top edge, the product contained and pushing in slowly
+function productWindow(t, t0, im, ground) {
+  const wo = slam(t, t0, .16) * 1300, ox = wo * Math.cos(TH), oy = wo * Math.sin(TH);
+  const win = [[ox, yt(0) + oy], [W + ox, yt(W) + oy], [W + ox, yb(W) + oy], [ox, yb(0) + oy]];
+  const push = 1 + Math.max(0, t - t0) * .01;
+  withClip(win, () => {
+    cx.fillStyle = PAPER; cx.fillRect(-100, 0, W + 200, H);
+    if (im) { cx.save(); cx.translate(540 + ox, 640 + oy); cx.scale(push, push); cx.drawImage(im, IMG.x - 540, IMG.y - 640, IMG.w, IMG.h); cx.restore(); }
+    if (GRID) { cx.strokeStyle = 'rgba(255,0,0,.6)'; cx.lineWidth = 2; cx.font = '600 20px K'; cx.fillStyle = 'red';
+      for (let k = 0; k <= 10; k++) { const [gx] = at(k / 10, 0, push), [, gy] = at(0, k / 10, push);
+        cx.beginPath(); cx.moveTo(gx, 0); cx.lineTo(gx, H); cx.stroke(); cx.beginPath(); cx.moveTo(0, gy); cx.lineTo(W, gy); cx.stroke();
+        cx.fillText(k / 10, gx + 4, 300); cx.fillText(k / 10, 10, gy - 4); } }
+  });
+  band(W / 2 + ox, yt(W / 2) + oy, 2600, 14, TH, ground === INK ? PAPER : INK);
+  return { ox, oy, push };
+}
+function girder(t, t0, ground) {                     // the website rides every scene
+  const go = slam(t, t0, .18) * 2400;
+  band(540 + go * Math.cos(TH), 1490 + go * Math.sin(TH), 2600, 92, TH, ground === INK ? ACC : INK);
+  const [ux, uy] = onAxis([540, 1490], 330, 25);
+  txt(t >= t0 ? 'url' : null, C.end.website, ux + go * Math.cos(TH), uy + go * Math.sin(TH), { size: 54, fill: PAPER, ang: TH, ls: 2 });
+}
+function accentBand(t, t0) {
+  const bo = slam(t, t0, .22) * 2400;
+  band(BAND.c[0] - 260 + bo * Math.cos(TH), BAND.c[1] - 28 + bo * Math.sin(TH), 2600, 20, TH, INK);
+  band(BAND.c[0] - bo * Math.cos(TH), BAND.c[1] - bo * Math.sin(TH), 2600, BAND.T, TH, ACC);
+}
+function onBand(t, t0, id, s) {
+  const size = fit(s, 860, 112, 64), o = slam(t, t0, .12) * 900, [tx, ty] = onAxis(BAND.c, 110, size * .34);
+  if (t >= t0) txt(id, s, tx - o * Math.cos(TH), ty - o * Math.sin(TH), { size, fill: PAPER, ang: TH });
+}
+
+// ============================================================ hook 0–4
+function SHook(t) {
+  cx.fillStyle = PAPER; cx.fillRect(0, 0, W, H);
+  const hw = productWindow(t, .25, PR[C.hook.image], PAPER);
+  if (C.hook.icon === 'lock') lockIcon(600 + hw.ox, 600 + hw.oy, 1.7 * pop(t, .4, .2), true);
+  accentBand(t, 0);
+  // line 1 stamps on the band word by word is not possible in Thai (no spaces): it slams whole on the beat
+  const [l1, l2] = C.hook.lines;
+  const boxes = [];
+  if (t >= .25) { const size = fit(l1, 780, 112, 70), o = slam(t, .25, .12) * 900, [tx, ty] = onAxis(BAND.c, 220, size * .34);
+    boxes.push(txt(null, l1, tx - o * Math.cos(TH), ty - o * Math.sin(TH), { size, fill: PAPER, ang: TH })); }
+  if (t >= .5) { const o = slam(t, .5, .1) * 900, size = fit(l2, 860, 150, 80);
+    boxes.push(txt(null, l2, 90 - o, 1330, { size, fill: INK, bg: SUN, pad: 30 })); }
+  if (t >= .5) reg('hook', C.hook.lines.join(' '), boxes);
+  girder(t, .75, PAPER);
+  // the count's frame: four empty ink bars waiting along the top
+  for (let i = 0; i < N; i++) { const p = eo(seg(t, 1.5 + i * .125, 1.7 + i * .125)); cx.fillStyle = INK; cx.fillRect(60 + i * 245, 110, 225 * p, 14); }
+}
+
+// ============================================================ tips: the picture acts out the text
+const R = mulberry(77);
+const BLOBS = [...Array(8)].map(() => [...Array(14)].map(() => .7 + R() * .5));
+function stain(x, y, r, k, a) {           // an irregular ink smudge, printed
+  if (a <= 0) return;
+  cx.save(); cx.globalAlpha = .62 * a; cx.globalCompositeOperation = 'multiply'; cx.fillStyle = INK;
+  const rr = BLOBS[k % BLOBS.length], P = rr.map((q, i) => { const an = i / rr.length * Math.PI * 2; return [x + Math.cos(an) * r * q, y + Math.sin(an) * r * q * .8]; });
+  cx.beginPath(); cx.moveTo((P[0][0] + P[1][0]) / 2, (P[0][1] + P[1][1]) / 2);
+  P.forEach((p, i) => { const n = P[(i + 1) % P.length], m2 = P[(i + 2) % P.length]; cx.quadraticCurveTo(n[0], n[1], (n[0] + m2[0]) / 2, (n[1] + m2[1]) / 2); });
+  cx.globalAlpha = .85 * a; cx.fill();
+  const g = mulberry(k + 9); cx.globalAlpha = .7 * a;
+  for (let j = 0; j < 9; j++) { cx.beginPath(); cx.arc(x + (g() - .5) * r * 3, y + (g() - .5) * r * 2.2, 3 + g() * 7, 0, 7); cx.fill(); }
+  cx.restore();
+}
+function check(x, y, s) {                  // the blue check mark, stamped
+  if (s <= 0) return;
+  cx.save(); cx.translate(x, y); cx.scale(s, s);
+  cx.fillStyle = ACC; cx.beginPath(); cx.arc(0, 0, 92, 0, 7); cx.fill();
+  cx.strokeStyle = PAPER; cx.lineWidth = 22; cx.lineCap = 'round'; cx.lineJoin = 'round';
+  cx.beginPath(); cx.moveTo(-42, 2); cx.lineTo(-10, 34); cx.lineTo(46, -32); cx.stroke(); cx.restore();
+}
+function icon(kind, x, y, s = 1, col = INK) {   // line icons for what goes with the item
+  cx.save(); cx.translate(x, y); cx.scale(s, s); cx.strokeStyle = col; cx.lineWidth = 9; cx.lineJoin = 'round'; cx.lineCap = 'round';
+  cx.beginPath();
+  if (kind === 'box') { cx.moveTo(-50, -20); cx.lineTo(0, -45); cx.lineTo(50, -20); cx.lineTo(50, 35); cx.lineTo(0, 58); cx.lineTo(-50, 35); cx.closePath(); cx.moveTo(-50, -20); cx.lineTo(0, 4); cx.lineTo(50, -20); cx.moveTo(0, 4); cx.lineTo(0, 58); }
+  else if (kind === 'bag') { cx.moveTo(-44, -18); cx.lineTo(44, -18); cx.lineTo(52, 56); cx.lineTo(-52, 56); cx.closePath(); cx.moveTo(-22, -18); cx.bezierCurveTo(-22, -62, 22, -62, 22, -18); }
+  else { for (let k = 0; k < 3; k++) cx.ellipse(0, -14 + k * 16, 46 - k * 6, 18, 0, 0, 7); cx.moveTo(40, 14); cx.lineTo(62, 50); }
+  cx.stroke(); cx.restore();
+}
+function bracket(x, y, w, h, col) {        // viewfinder corners
+  const L = 46; cx.strokeStyle = col; cx.lineWidth = 10; cx.lineCap = 'square';
+  for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const cxp = x + sx * w / 2, cyp = y + sy * h / 2;
+    cx.beginPath(); cx.moveTo(cxp - sx * L, cyp); cx.lineTo(cxp, cyp); cx.lineTo(cxp, cyp - sy * L); cx.stroke(); }
+}
+function pop(t, t0, d = .18) { return t < t0 ? 0 : back(seg(t, t0, t0 + d), 2.2); }
+const LOUPE = [870, 470, 150];
+const ACT = {
+  clean(t, t0, tip, wp, ground) {          // smudges, a cloth sweep wipes them off, then the check
+    const sw = lerp(-.1, 1.1, eio(seg(t, t0 + 1.0, t0 + 2.4)));
+    tip.stains.forEach(([fx, fy, r], k) => { const [x, y] = at(fx, fy, wp.push); const gone = clamp((sw - fx) / .08);
+      stain(x + wp.ox, y + wp.oy, r * IMG.w, k, t < t0 + .4 ? 1 : 1 - gone); });
+    if (t >= t0 + 1.0 && t < t0 + 2.5) {   // the cloth: a paper band with an ink edge sweeping along the shoe
+      const [x] = at(sw, .5, wp.push); cx.save(); cx.translate(x, 640); cx.rotate(.35);
+      cx.fillStyle = PAPER; cx.fillRect(-36, -330, 72, 660); cx.fillStyle = ACC; cx.fillRect(30, -330, 14, 660); cx.restore();
+    }
+    check(900, 470, pop(t, t0 + 2.5));
+  },
+  angles(t, t0, tip, wp, ground) {         // viewfinder brackets snap to each angle, a shutter flash, a tag left behind
+    tip.spots.forEach(([lab, fx, fy], k) => {
+      const tk = t0 + 1.0 + k * .5; if (t < tk) return;
+      const [x, y] = at(fx, fy, wp.push), live = t < tk + .5;
+      if (t < tk + 1.5 / FPS) { cx.fillStyle = 'rgba(238,243,241,.7)'; cx.fillRect(x - 130, y - 95, 260, 190); }
+      bracket(x, y, 240 * (live ? 1 : .8), 170 * (live ? 1 : .8), live ? ACC : INK);
+    });
+    tip.spots.forEach(([lab, fx, fy], k) => { if (t < t0 + 1.0 + k * .5) return; const [x, y] = at(fx, fy, wp.push);
+      txt('ang' + k, lab, x - 110, y - 104, { size: 34, wt: 600, fill: PAPER, bg: ACC, pad: 10 }); });
+    if (tip.extra) { const tk = t0 + 1.0 + tip.spots.length * .5, s = pop(t, tk);
+      if (s > 0) { cx.save(); cx.translate(925, 365); cx.scale(s * .85, s * .85); cx.fillStyle = PAPER; cx.fillRect(-90, -90, 180, 180); cx.strokeStyle = INK; cx.lineWidth = 8; cx.strokeRect(-90, -90, 180, 180); icon(tip.extra[0], 0, -6, 1.1); cx.restore();
+        txt('extra', tip.extra[1], 925, 268, { size: 34, wt: 600, fill: PAPER, bg: ACC, pad: 10, align: 'center' }); } }
+  },
+  flaw(t, t0, tip, wp, ground) {           // the wear mark circled, a loupe shows it close
+    const [x0, y0] = at(tip.spot[0], tip.spot[1], wp.push), x = x0 + wp.ox, y = y0 + wp.oy;
+    cx.save(); cx.globalCompositeOperation = 'multiply'; cx.fillStyle = INK; cx.globalAlpha = .45;   // a scuff, printed in ink
+    cx.beginPath(); cx.ellipse(x, y, 46, 22, -.3, 0, 7); cx.fill();
+    cx.globalAlpha = .9; cx.strokeStyle = INK; cx.lineCap = 'round';
+    for (let k = 0; k < 7; k++) { cx.lineWidth = 3 + (k % 3) * 2; cx.beginPath(); cx.moveTo(x - 44 + k * 12, y - 6 + (k % 2) * 10); cx.lineTo(x - 14 + k * 12, y - 22 + (k % 3) * 8); cx.stroke(); }
+    cx.restore();
+    if (t >= t0 + 1.0) { const p = eo(seg(t, t0 + 1.0, t0 + 1.4)); cx.strokeStyle = ACC; cx.lineWidth = 12; cx.lineCap = 'round';
+      cx.beginPath(); cx.ellipse(x, y, 92, 70, TH, -2.1, -2.1 + p * 2 * Math.PI * 1.05); cx.stroke(); }
+    const s = pop(t, t0 + 1.5, .2);
+    if (s > 0) {
+      const [lx, ly, lr] = LOUPE, p = eo(seg(t, t0 + 1.5, t0 + 1.7));
+      cx.strokeStyle = ACC; cx.lineWidth = 8; cx.beginPath(); cx.moveTo(x + 70, y - 40); cx.lineTo(lerp(x + 70, lx - lr * .7, p), lerp(y - 40, ly + lr * .7, p)); cx.stroke();
+      cx.save(); cx.translate(lx, ly); cx.scale(s, s);
+      cx.beginPath(); cx.arc(0, 0, lr, 0, 7); cx.fillStyle = PAPER; cx.fill(); cx.save(); cx.clip();
+      const Z = 2.6; cx.translate(-x * Z, -y * Z); cx.scale(Z, Z);
+      cx.drawImage(cv, 0, 0);                       // the frame so far, magnified round the mark
+      cx.restore();
+      cx.strokeStyle = ACC; cx.lineWidth = 16; cx.beginPath(); cx.arc(0, 0, lr, 0, 7); cx.stroke(); cx.restore();
+    }
+  },
+  size(t, t0, tip, wp, ground) {           // the size pops, then what goes with it, one per beat, on the band's edge
+    const s = pop(t, t0 + 1.0, .22);
+    if (s > 0) { cx.save(); cx.translate(860, 470); cx.scale(s, s); cx.rotate(TH * .5);
+      cx.fillStyle = ACC; cx.beginPath(); cx.arc(0, 0, 150, 0, 7); cx.fill(); cx.strokeStyle = PAPER; cx.lineWidth = 8; cx.beginPath(); cx.arc(0, 0, 128, 0, 7); cx.stroke();
+      cx.restore();
+      const a = txt(null, tip.size[0], 860 - 52, 412 + (1 - s) * 0, { size: 44, fill: PAPER, align: 'left' });
+      const b = txt(null, tip.size[1], 860, 560, { size: 170, fill: PAPER, align: 'center' });
+      if (s >= 1) reg('size', tip.size.join(' '), [a, b]); }
+    tip.items.forEach(([kind, lab], k) => {
+      const tk = t0 + 1.5 + k * .5, s2 = pop(t, tk); if (s2 <= 0) return;
+      const x = 130 + k * 230, y = yb(x) - 120;
+      cx.save(); cx.translate(x, y); cx.scale(s2, s2); cx.fillStyle = PAPER; cx.fillRect(-85, -85, 170, 170); cx.strokeStyle = INK; cx.lineWidth = 8; cx.strokeRect(-85, -85, 170, 170); icon(kind, 0, -8, 1); cx.restore();
+      txt('item' + k, lab, x, y - 104, { size: 30, wt: 600, fill: PAPER, bg: INK, pad: 9, align: 'center' });
+    });
+  },
+};
+
+// ---- mechanism pieces (no product photo): drawn icons in the window
+function lockIcon(x, y, s, closed = true, col = INK) {
+  if (s <= 0) return; cx.save(); cx.translate(x, y); cx.scale(s, s);
+  cx.strokeStyle = col; cx.lineWidth = 16; cx.lineCap = 'round';
+  cx.beginPath(); cx.arc(0, -40 - (closed ? 0 : 26), 44, Math.PI, 0); cx.lineTo(44, -40 - (closed ? 0 : 26) + (closed ? 0 : 0)); cx.stroke();
+  cx.fillStyle = col; cx.fillRect(-70, -40, 140, 110);
+  cx.fillStyle = PAPER; cx.beginPath(); cx.arc(0, 0, 14, 0, 7); cx.fill(); cx.fillRect(-6, 0, 12, 34);
+  cx.restore();
+}
+function coin(x, y, s) {                  // money as a banknote (no currency sign: a coin with a glyph read as crypto)
+  if (s <= 0) return; cx.save(); cx.translate(x, y); cx.scale(s, s); cx.rotate(-.12);
+  cx.fillStyle = ACC; cx.fillRect(-62, -36, 124, 72); cx.strokeStyle = PAPER; cx.lineWidth = 5; cx.strokeRect(-52, -26, 104, 52);
+  cx.fillStyle = PAPER; cx.beginPath(); cx.arc(0, 0, 16, 0, 7); cx.fill(); cx.restore();
+}
+function parcel(x, y, s) {
+  if (s <= 0) return; cx.save(); cx.translate(x, y); cx.scale(s, s); cx.fillStyle = PAPER; cx.fillRect(-56, -56, 112, 112); cx.restore(); icon('box', x, y, .95 * s);
+}
+function person(x, y, s, col = INK) {
+  if (s <= 0) return; cx.save(); cx.translate(x, y); cx.scale(s, s);
+  cx.fillStyle = PAPER; cx.beginPath(); cx.arc(0, 0, 92, 0, 7); cx.fill(); cx.strokeStyle = col; cx.lineWidth = 10; cx.stroke();
+  cx.fillStyle = col; cx.beginPath(); cx.arc(0, -24, 26, 0, 7); cx.fill(); cx.beginPath(); cx.arc(0, 52, 46, Math.PI, 0); cx.fill();
+  cx.restore();
+}
+function phone(x, y, w, h, col = INK) {
+  cx.fillStyle = PAPER; cx.fillRect(x - w / 2, y - h / 2, w, h);
+  cx.strokeStyle = col; cx.lineWidth = 12; cx.beginPath(); cx.roundRect(x - w / 2, y - h / 2, w, h, 34); cx.stroke();
+  cx.fillStyle = col; cx.fillRect(x - 30, y - h / 2 + 18, 60, 10);
+}
+function bubble(x, y, s, col = INK, left = true) {
+  if (s <= 0) return; cx.save(); cx.translate(x, y); cx.scale(s, s); cx.fillStyle = col;
+  cx.beginPath(); cx.roundRect(-70, -32, 140, 64, 22); cx.fill();
+  cx.beginPath(); left ? (cx.moveTo(-50, 26), cx.lineTo(-70, 50), cx.lineTo(-24, 30)) : (cx.moveTo(50, 26), cx.lineTo(70, 50), cx.lineTo(24, 30)); cx.fill();
+  cx.fillStyle = PAPER; for (let k = -1; k <= 1; k++) { cx.beginPath(); cx.arc(k * 30, 0, 8, 0, 7); cx.fill(); }
+  cx.restore();
+}
+const along = (a, b, p) => [lerp(a[0], b[0], p), lerp(a[1], b[1], p) - Math.sin(p * Math.PI) * 60];
+Object.assign(ACT, {
+  pay(t, t0, tip, wp) {                    // the phone, the ways to pay pop one per beat, then the money goes in
+    const PH = [300 + wp.ox, 700 + wp.oy]; phone(PH[0], PH[1], 230, 390);
+    tip.methods.forEach((m, k) => { const tk = t0 + 1.0 + k * .5, s = pop(t, tk); if (s <= 0) return;
+      const x = 560 + wp.ox, y = 520 + k * 105 + wp.oy;
+      cx.save(); cx.translate(x, y); cx.scale(1, s); txt('m' + k, m, 0, 0, { size: 46, wt: 700, fill: PAPER, bg: ACC, pad: 16 }); cx.restore(); });
+    const tc = t0 + 2.6;
+    if (t >= tc) { const p = eio(seg(t, tc, tc + .45)); coin(PH[0], lerp(PH[1] - 330, PH[1], p), p < 1 ? 1 : 1 - eo(seg(t, tc + .45, tc + .6))); }
+    if (t >= tc + .55) { const s = pop(t, tc + .55); cx.fillStyle = ACC; cx.fillRect(PH[0] - 100, PH[1] - 150, 200, 310 * Math.min(1, s)); check(PH[0], PH[1], s * .8); }
+  },
+  escrow(t, t0, tip, wp) {                  // buyer -> locked in the middle -> parcel reaches buyer -> money on to seller
+    const B = [190 + wp.ox, 820 + wp.oy], V = [540 + wp.ox, 680 + wp.oy], S = [890 + wp.ox, 560 + wp.oy];
+    const sB = pop(t, t0 + 1.0), sV = pop(t, t0 + 1.25), sS = pop(t, t0 + 1.5);
+    cx.strokeStyle = ground2(tip) ; cx.setLineDash([18, 16]); cx.lineWidth = 6;
+    if (sS > 0) { cx.beginPath(); cx.moveTo(...B); cx.lineTo(...S); cx.stroke(); } cx.setLineDash([]);
+    person(B[0], B[1], sB * .85); person(S[0], S[1], sS * .85);
+    if (sB >= 1) txt('p0', tip.parties[0], B[0], B[1] + 132, { size: 40, fill: PAPER, bg: INK, pad: 12, align: 'center' });
+    if (sS >= 1) txt('p1', tip.parties[1], S[0], S[1] + 132, { size: 40, fill: PAPER, bg: INK, pad: 12, align: 'center' });
+    const opened = t >= t0 + 4.0, held = t >= t0 + 2.4;
+    if (sV > 0) { cx.save(); cx.translate(V[0], V[1]); cx.scale(sV, sV); cx.fillStyle = held && !opened ? ACC : PAPER; cx.fillRect(-105, -105, 210, 210); cx.strokeStyle = INK; cx.lineWidth = 10; cx.strokeRect(-105, -105, 210, 210); cx.restore();
+      lockIcon(V[0], V[1] + 12, sV * .8, !opened && held, held && !opened ? PAPER : INK); }
+    // 1. the buyer's money goes in and is held
+    if (t >= t0 + 1.9 && t < t0 + 2.4) coin(...along(B, V, eio(seg(t, t0 + 1.9, t0 + 2.4))), 1);
+    if (held && !opened) coin(V[0] + 84, V[1] - 84, .75);
+    // 2. the parcel reaches the buyer, a check
+    if (t >= t0 + 2.7 && t < t0 + 3.3) parcel(...along(S, B, eio(seg(t, t0 + 2.7, t0 + 3.3))).map((v, k) => v + (k ? 130 : 0)), 1);
+    if (t >= t0 + 3.3) { parcel(B[0] + 110, B[1] - 70, .7); check(B[0] - 80, B[1] - 80, pop(t, t0 + 3.4) * .5); }
+    // 3. only then the money goes on to the seller
+    if (opened && t < t0 + 4.5) coin(...along(V, S, eio(seg(t, t0 + 4.0, t0 + 4.5))), 1);
+    if (t >= t0 + 4.5) { coin(S[0] - 100, S[1] - 80, .8); check(S[0] + 80, S[1] - 80, pop(t, t0 + 4.55) * .5); }
+  },
+  stop(t, t0, tip, wp) {                   // a chat slips out of the app, STOP, it comes back in
+    const PH = [330 + wp.ox, 700 + wp.oy]; phone(PH[0], PH[1], 260, 420);
+    bubble(PH[0] - 20, PH[1] - 90, 1, INK, true); bubble(PH[0] + 20, PH[1] + 10, 1, ACC, false);
+    const out = eio(seg(t, t0 + 1.0, t0 + 1.4)), back_ = eio(seg(t, t0 + 3.6, t0 + 4.0));
+    const bx = PH[0] + lerp(0, 470, out) - lerp(0, 470, back_), by = PH[1] + 110 - lerp(0, 80, out) + lerp(0, 80, back_);
+    if (t >= t0 + 1.0 && back_ < 1 && out > 0) { cx.strokeStyle = INK; cx.lineWidth = 8; cx.setLineDash([14, 12]); cx.beginPath(); cx.moveTo(PH[0] + 130, PH[1] + 60); cx.lineTo(bx - 80, by + 20); cx.stroke(); cx.setLineDash([]); }
+    bubble(bx, by, 1, INK, true);
+    const s = pop(t, t0 + 1.6, .2), gone = clamp(seg(t, t0 + 3.6, t0 + 3.8));
+    if (s > 0 && gone < 1) { const x = 770 + wp.ox, y = 470 + wp.oy, k8 = .8; cx.save(); cx.translate(x, y); cx.rotate(-.12); cx.scale(k8 * s * (1 - gone), k8 * s * (1 - gone));
+      cx.fillStyle = INK; cx.beginPath(); for (let k = 0; k < 8; k++) { const an = Math.PI / 8 + k * Math.PI / 4; cx.lineTo(Math.cos(an) * 150, Math.sin(an) * 150); } cx.closePath(); cx.fill();
+      cx.strokeStyle = PAPER; cx.lineWidth = 8; cx.beginPath(); for (let k = 0; k < 8; k++) { const an = Math.PI / 8 + k * Math.PI / 4; cx.lineTo(Math.cos(an) * 128, Math.sin(an) * 128); } cx.closePath(); cx.stroke();
+      cx.restore();
+      if (gone === 0 && s >= 1) txt('stamp', tip.stamp, x, y + 24, { size: 74, fill: PAPER, align: 'center', ang: -.12 }); }
+    if (t >= t0 + 4.0) check(PH[0] + 150, PH[1] - 190, pop(t, t0 + 4.05) * .6);
+  },
+});
+const ground2 = () => ACC;
+function STip(t, i) {
+  const t0 = tipStart(i), tip = C.tips[i], ground = i % 2 ? INK : PAPER, fg = ground === INK ? PAPER : INK;
+  cx.fillStyle = ground; cx.fillRect(0, 0, W, H);
+  const wp = productWindow(t, t0 + .125, PR[tip.image], ground);
+  accentBand(t, t0);
+  onBand(t, t0 + .25, 'title' + i, tip.title);
+  // step number on the sun block, label on a tag
+  const no = slam(t, t0, .1);
+  cx.fillStyle = SUN; cx.fillRect(60 - no * 700, 160, 300, 250);
+  txt('num' + i, String(i + 1).padStart(2, '0'), 84 - no * 700, 365, { size: 230, fill: INK, ls: -6 });
+  if (t >= t0 + .25) { const o = slam(t, t0 + .25, .12) * 700; tag(C.label, 400 + o, 220, { size: 32, bg: fg, fill: ground }); }
+  if (tip.action && ACT[tip.action]) ACT[tip.action](t, t0, tip, wp, ground);
+  if (t >= t0 + .375) {
+    const o = slam(t, t0 + .375, .12) * 900, lines = tip.body.split('\n'), size = Math.min(...lines.map(l => fit(l, 760, 48, 34, 600)));
+    const bx = lines.map((l, k) => txt(null, l, 70 - o, 1300 + k * size * 1.55, { size, wt: 600, fill: ground, bg: fg, pad: 22 }));
+    reg('body' + i, lines.join(''), bx);
+  }
+  girder(t, t0 + .5, ground);
+  for (let k = 0; k < N; k++) { cx.fillStyle = k < i ? ACC : (ground === INK ? 'rgba(238,243,241,.25)' : 'rgba(16,41,45,.2)'); cx.fillRect(60 + k * 245, 110, 225, 14); if (k === i) { cx.fillStyle = ACC; cx.fillRect(60 + k * 245, 110, 225 * eo(seg(t, t0, t0 + TIP)), 14); } }
+  flash(t, t0, .5);
+}
+
+// ============================================================ silence, end card
+function SSilence(t) { cx.fillStyle = INK; cx.fillRect(0, 0, W, H); cx.fillStyle = ACC; cx.beginPath(); cx.arc(540, 960, 16, 0, 7); cx.fill(); }
+function SEnd(t) {
+  const t0 = T.end, lt = t - t0;
+  cx.fillStyle = PAPER; cx.fillRect(0, 0, W, H);
+  // the blue wedge from the bottom left (the heaviest hit)
+  const wo = slam(t, t0, .2);
+  cx.fillStyle = ACC; poly([[-60, H + 200 + wo * 800], [1300 - wo * 1400, 1150 + wo * 800], [1300 - wo * 1400, 1330 + wo * 800], [-60, H + 600]]); cx.fill();
+  // logo, upright and untouched
+  if (LOGO) { const h = 300, w = LOGO.width * h / LOGO.height; cx.drawImage(LOGO, 540 - w / 2, 170, w, h); }
+  // the website as a document: the search bar in a slanted window, circled where the viewer acts
+  const so = slam(t, t0 + .25, .16) * 1200;
+  cx.save(); cx.translate(540 + so, 640); cx.rotate(-4 * Math.PI / 180);
+  const sw = 960, sh = SITE ? sw * SITE.height / SITE.width : 110;
+  cx.fillStyle = INK; cx.fillRect(-sw / 2 - 12, -sh / 2 - 12, sw + 24, sh + 24);
+  if (SITE) cx.drawImage(SITE, -sw / 2, -sh / 2, sw, sh);
+  if (lt >= .75) { const p = eo(seg(lt, .75, 1.1)); cx.strokeStyle = ACC; cx.lineWidth = 12; cx.lineCap = 'round';
+    cx.beginPath(); cx.ellipse(sw / 2 - 165, 0, 190, 78, 0, 3.4, 3.4 + p * 2 * Math.PI * 1.05); cx.stroke(); }
+  cx.restore();
+  // the URL stamped on the ink girder
+  const go = slam(t, t0 + .5, .14) * 2400;
+  band(540 + go * Math.cos(TH), 1000 + go * Math.sin(TH), 2600, 130, TH, INK);
+  if (t >= t0 + .5) { const [ux, uy] = onAxis([540, 1000], 90, 34); txt('eurl', C.end.website, ux + go * Math.cos(TH), uy + go * Math.sin(TH), { size: 84, fill: PAPER, ang: TH, ls: 2 }); }
+  // the CTA on the sun block (the one yellow), the mascot beside it, untouched
+  if (t >= t0 + .5) { const o = slam(t, t0 + .5, .12) * 900, size = fit(C.end.cta, 640, 64, 40);
+    txt('cta', C.end.cta, 80 - o, 1300, { size, fill: INK, bg: SUN, pad: 28 }); }
+  if (MASCOT && t >= t0 + .75) { const h = 300, w = MASCOT.width * h / MASCOT.height, land = eo(seg(t, t0 + .75, t0 + .95)); cx.drawImage(MASCOT, 1000 - w, 1110 - (1 - land) * 260, w, h); }
+}
+
+// ============================================================ timeline
+const SHOTS = [[0, T.tips, SHook], ...C.tips.map((_, i) => [tipStart(i), tipStart(i + 1), t => STip(t, i)]), [T.silence, T.end, SSilence], [T.end, DUR + 1, SEnd]];
+const shotAt = t => SHOTS.find(s => t >= s[0] && t < s[1]) || SHOTS[SHOTS.length - 1];
+HITS.push([0, 14], [.25, 6], [.5, 9], [T.end, 18], [T.end + .5, 8]);
+for (let i = 0; i < N; i++) HITS.push([tipStart(i), 10], [tipStart(i) + .25, 5], [tipStart(i) + .375, 4]);
+
+
+// ============================================================ cover (?cover=1): the feed/story cover, one still
+const COVER = new URLSearchParams(location.search).get('cover') === '1';
+function SCover() {
+  cx.fillStyle = PAPER; cx.fillRect(0, 0, W, H);
+  if (LOGO) { const h = 200, w = LOGO.width * h / LOGO.height; cx.drawImage(LOGO, 60, 150, w, h); }   // upright, untouched
+  const wp = productWindow(5, 0, null, PAPER);
+  const i = C.tips.findIndex(t => t.action === 'escrow');
+  if (i >= 0) ACT.escrow(tipStart(i) + 2.6, tipStart(i), C.tips[i], wp, PAPER);   // the money held in the middle
+  accentBand(5, 0);
+  const [l1, l2] = C.hook.lines, size = fit(l1, 780, 112, 70), [tx, ty] = onAxis(BAND.c, 220, size * .34);
+  txt(null, l1, tx, ty, { size, fill: PAPER, ang: TH });
+  txt(null, l2, 90, 1330, { size: fit(l2, 860, 150, 80), fill: INK, bg: SUN, pad: 30 });
+  girder(5, 0, PAPER);
+}
+function render(t) {
+  if (COVER) { TX = []; cx.setTransform(1, 0, 0, 1, 0, 0); SCover(); cx.globalCompositeOperation = 'multiply'; cx.globalAlpha = .5; cx.drawImage(fibre, 0, 0); cx.globalAlpha = 1; cx.globalCompositeOperation = 'source-over'; return; }
+  TX = [];
+  const [sx, sy] = shake(t);
+  cx.setTransform(1, 0, 0, 1, sx, sy);
+  const w = wipeAt(t);
+  if (w) {
+    const [w0, p] = w, xc = wipeFront(p);
+    shotAt(w0 - 1e-3)[2](t);
+    const keep = TX; TX = [];
+    cx.save(); poly(wipeRegion(xc).map(([x, y]) => [W - x, y])); cx.clip(); shotAt(w0 + 1e-3)[2](t); cx.restore();
+    TX = keep;
+    band(W - xc, H / 2, 220, 4000, WIPE_A - Math.PI / 2, ACC);
+  } else shotAt(t)[2](t);
+  cx.setTransform(1, 0, 0, 1, 0, 0);
+  cx.globalCompositeOperation = 'multiply'; cx.globalAlpha = .5; cx.drawImage(fibre, 0, 0); cx.globalAlpha = 1;
+  cx.globalCompositeOperation = 'source-over';
+}
+
+// ============================================================ events (sound cues), exported by events.mjs
+const EV = [];
+const ev = (t, type, o = {}) => EV.push({ t: +t.toFixed(4), type, ...o });
+ev(0, 'slam', { g: 1 }); ev(.25, 'window'); ev(.25, 'type', { g: .8 }); ev(.5, 'stamp', { g: 1 }); ev(.75, 'girder'); if (C.hook.icon) ev(.4, 'lock');
+for (let i = 0; i < N; i++) ev(1.5 + i * .125, 'cell', { k: i });
+for (const w0 of WIPES) ev(w0 - .25, 'wipe');
+for (let i = 0; i < N; i++) {
+  const t0 = tipStart(i);
+  ev(t0, 'stamp', { g: 1, k: i }); ev(t0 + .125, 'window'); ev(t0 + .25, 'type', { g: .7 }); ev(t0 + .375, 'type', { g: .5 });
+  ev(t0 + .5, 'girder'); ev(t0, 'step', { k: i });
+  const tip = C.tips[i];
+  if (tip.action === 'clean') { ev(t0 + 1.0, 'scrub', { d: 1.4 }); ev(t0 + 2.5, 'pop', { k: 0 }); HITS.push([t0 + 2.5, 6]); }
+  if (tip.action === 'angles') { tip.spots.forEach((_, k) => ev(t0 + 1.0 + k * .5, 'shutter', { k })); if (tip.extra) { ev(t0 + 1.0 + tip.spots.length * .5, 'pop', { k: 1 }); HITS.push([t0 + 1.0 + tip.spots.length * .5, 5]); } }
+  if (tip.action === 'flaw') { ev(t0 + 1.0, 'marker', { d: .4 }); ev(t0 + 1.5, 'pop', { k: 2 }); HITS.push([t0 + 1.5, 5]); }
+  if (tip.action === 'pay') { tip.methods.forEach((_, k) => { ev(t0 + 1.0 + k * .5, 'pop', { k }); HITS.push([t0 + 1.0 + k * .5, 4]); }); ev(t0 + 2.6, 'coin'); ev(t0 + 3.15, 'pop', { k: 5 }); HITS.push([t0 + 3.15, 6]); }
+  if (tip.action === 'escrow') { [1.0, 1.25, 1.5].forEach((d, k) => ev(t0 + d, 'pop', { k })); ev(t0 + 1.9, 'coin'); ev(t0 + 2.4, 'lock'); HITS.push([t0 + 2.4, 6]); ev(t0 + 2.7, 'window'); ev(t0 + 3.4, 'pop', { k: 4 }); ev(t0 + 4.0, 'lock'); ev(t0 + 4.0, 'coin'); ev(t0 + 4.55, 'pop', { k: 6 }); HITS.push([t0 + 4.55, 8]); }
+  if (tip.action === 'stop') { ev(t0 + 1.0, 'window'); ev(t0 + 1.6, 'slam', { g: .9 }); HITS.push([t0 + 1.6, 12]); ev(t0 + 3.6, 'window'); ev(t0 + 4.05, 'pop', { k: 2 }); }
+  if (tip.action === 'size') { ev(t0 + 1.0, 'pop', { k: 3 }); HITS.push([t0 + 1.0, 8]); tip.items.forEach((_, k) => { ev(t0 + 1.5 + k * .5, 'pop', { k: 4 + k }); HITS.push([t0 + 1.5 + k * .5, 4]); }); }
+}
+ev(T.silence, 'silence'); ev(T.end, 'final'); ev(T.end + .25, 'paper'); ev(T.end + .5, 'slam', { g: .8 }); ev(T.end + .75, 'marker', { d: .35 }); ev(T.end + .75, 'land');
+
+window.DUR = DUR; window.EV = EV;
+window.render = render;
+window.TEXTS = t => { render(t); return TX; };
+window.READY = true;
+render(0);
+</script></body></html>

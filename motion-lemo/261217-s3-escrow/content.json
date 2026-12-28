@@ -1,0 +1,43 @@
+{
+ "label": "Escrow ฝั่งผู้ขาย",
+ "tipSeconds": 6,
+ "hook": {
+  "lines": [
+   "Escrow คืออะไร",
+   "ผู้ขายควรรู้"
+  ],
+  "icon": "lock"
+ },
+ "tips": [
+  {
+   "title": "ผู้ซื้อชำระเงินก่อน",
+   "body": "ชำระผ่าน PromptPay บัตรเดบิต บัตรเครดิต",
+   "action": "pay",
+   "methods": [
+    "PromptPay",
+    "บัตรเดบิต",
+    "บัตรเครดิต"
+   ]
+  },
+  {
+   "title": "จ่ายผ่านระบบ Escrow",
+   "body": "เงินจะโอนให้ผู้ขาย\nก็ต่อเมื่อผู้ซื้อได้รับของแล้วเท่านั้น",
+   "action": "escrow",
+   "parties": [
+    "ผู้ซื้อ",
+    "ผู้ขาย"
+   ]
+  },
+  {
+   "title": "ถ้าชวนคุยหรือโอนนอกแอป",
+   "body": "ให้หยุดก่อน คุยและตกลงกันในแอป",
+   "action": "stop",
+   "stamp": "หยุด"
+  }
+ ],
+ "end": {
+  "cta": "ลงขาย 1 ชิ้น ลิงก์หน้าไบโอ",
+  "website": "alohamarketplace.app",
+  "site": "assets/site_search.png"
+ }
+}

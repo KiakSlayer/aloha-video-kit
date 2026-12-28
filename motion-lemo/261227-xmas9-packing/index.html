@@ -1,0 +1,561 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Aloha Montage · แพ็กให้เหมือนห่อของขวัญ</title>
+<style>
+@font-face{font-family:K;src:url(fonts/Kanit-Bold.ttf) format('truetype');font-weight:700}
+@font-face{font-family:K;src:url(fonts/Kanit-SemiBold.ttf) format('truetype');font-weight:600}
+html,body{margin:0;background:#10292d;overflow:hidden}
+canvas{display:block}
+</style></head><body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script type="module">
+// Aloha Montage: one continuous packing job (unboxing in reverse) on the 120 BPM grid, driven by content.json.
+// Techniques from Constructivist Montage (kino-montage) in Lemo-Opuscar (MIT).
+import { clamp, lerp, seg, eo, eio, back, mulberry } from '/core/lib.js';
+
+// ============================================================ grid, palette, timeline
+const W = 1080, H = 1920, FPS = 30;
+const ACC = '#b3141d', INK = '#10292d', PAPER = '#EEF3F1', SUN = '#fccf18';
+const TH = -18 * Math.PI / 180;
+const C = await (await fetch('content.json')).json();
+const HOOK = 4, TIP = C.tipSeconds || 6, SIL = .5, END = 4;
+const N = C.tips.length;
+const T = { hook: 0, tips: HOOK, silence: HOOK + N * TIP, end: HOOK + N * TIP + SIL };
+const DUR = T.end + END;
+const tipStart = i => T.tips + i * TIP;
+const cv = document.getElementById('c'), cx = cv.getContext('2d');
+
+// ============================================================ assets
+const img = src => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => { console.warn('optional missing ' + src); r(null); }; i.src = src; });
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+// the print grade: luminance -> percentile stretch -> S-curve -> ink..paper (opaque pixels only set the range)
+function printGrade(im, s = .32, lo = .8, hi = 99.4) {
+  const w = im.naturalWidth > 2000 ? 1440 : im.naturalWidth || 1440, h = Math.round(w * (im.naturalHeight || 810) / (im.naturalWidth || 1440));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(im, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h), px = d.data, n = w * h, L = new Float32Array(n), hist = new Uint32Array(256);
+  let m = 0;
+  for (let i = 0; i < n; i++) { const v = .2126 * px[i * 4] + .7152 * px[i * 4 + 1] + .0722 * px[i * 4 + 2]; L[i] = v; if (px[i * 4 + 3] > 200) { hist[v | 0]++; m++; } }
+  const pct = q => { let a = 0; for (let k = 0; k < 256; k++) { a += hist[k]; if (a >= m * q / 100) return k; } return 255; };
+  const a = pct(lo), b = Math.max(a + 1, pct(hi)), ink = hex(INK), pap = hex(PAPER);
+  for (let i = 0; i < n; i++) {
+    let x = clamp((L[i] - a) / (b - a)); x = clamp(x + s * (x - .5) * (1 - Math.abs(2 * x - 1)) * 2);
+    for (let ch = 0; ch < 3; ch++) px[i * 4 + ch] = ink[ch] + (pap[ch] - ink[ch]) * x;
+  }
+  g.putImageData(d, 0, 0); return c;
+}
+// the product, whole, cropped to its visible box, with a cut-paper edge
+function cutout(graded, [sx, sy, sw, sh], edge = 16) {
+  const k = graded.width / 1920, pad = edge + 2;
+  const make = () => { const c = document.createElement('canvas'); c.width = sw + pad * 2; c.height = sh + pad * 2; return c; };
+  const sil = make(), g = sil.getContext('2d');
+  for (let a = 0; a < 16; a++) g.drawImage(graded, sx * k, sy * k, sw * k, sh * k, pad + Math.cos(a / 16 * 6.283) * edge, pad + Math.sin(a / 16 * 6.283) * edge, sw, sh);
+  g.globalCompositeOperation = 'source-in'; g.fillStyle = PAPER; g.fillRect(0, 0, sil.width, sil.height);
+  g.globalCompositeOperation = 'source-over'; g.drawImage(graded, sx * k, sy * k, sw * k, sh * k, pad, pad, sw, sh);
+  return { c: sil, sw, sh, pad };
+}
+// stock photo cutout, full colour, placed whole inside a 1920 x 1080 sheet (rect r) so the crops keep one coordinate system
+function photoSheet(im, r) { const c = document.createElement('canvas'); c.width = 1920; c.height = 1080; c.getContext('2d').drawImage(im, ...r); return c; }
+const camIm = await img(C.hook.image);
+const CAM = cutout(photoSheet(camIm, [492, 274, 936, 531]), [492, 274, 936, 531]);
+const siteIm = await img(C.end.site); const SITE = siteIm ? printGrade(siteIm, .18) : null;
+const LOGO = await img('assets/aloha-logo-stacked.png');      // never graded, never altered
+const MASCOT = await img('assets/aloha-mascot-unbox-transparent.png');
+await document.fonts.load('700 100px K'); await document.fonts.load('600 50px K');
+// step numbers: sun block 300 x 250, digits centred on their ink with at least 20 px of sun each side
+const NUM = (() => {
+  const names = C.tips.map((_, i) => String(i + 1).padStart(2, '0'));
+  cx.save(); cx.letterSpacing = '-6px';
+  const inks = z => { cx.font = `700 ${z}px K`; return names.map(n => cx.measureText(n)); };
+  let size = 230; while (inks(size).some(m => m.actualBoundingBoxLeft + m.actualBoundingBoxRight > 300 - 40)) size -= 2;
+  const at = inks(size).map((m, i) => ({ s: names[i], x: 60 + 300 / 2 + (m.actualBoundingBoxLeft - m.actualBoundingBoxRight) / 2, y: 160 + 250 / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 }));
+  cx.restore();
+  return { size, at };
+})();
+
+const fibre = document.createElement('canvas'); fibre.width = W; fibre.height = H;
+{ const f = fibre.getContext('2d'), d = f.createImageData(W, H), r = mulberry(2026);
+  for (let i = 0; i < W * H; i++) { const v = 238 + r() * 17 - (r() < .002 ? 50 : 0); d.data[i * 4] = v; d.data[i * 4 + 1] = v; d.data[i * 4 + 2] = v; d.data[i * 4 + 3] = 255; }
+  f.putImageData(d, 0, 0); }
+
+// halftone dot screens (the only second tone)
+function dots(col, step = 15, r = 3.6) {
+  const c = document.createElement('canvas'); c.width = c.height = step;
+  const g = c.getContext('2d'); g.fillStyle = col; g.beginPath(); g.arc(step / 2, step / 2, r, 0, 7); g.fill();
+  const p = cx.createPattern(c, 'repeat'); p.setTransform(new DOMMatrix().rotate(-18)); return p;
+}
+const DK = dots(INK), DB = dots(ACC), DP = dots(PAPER);
+
+// ============================================================ helpers
+let TX = [];
+function poly(pts) { cx.beginPath(); pts.forEach(([x, y], i) => i ? cx.lineTo(x, y) : cx.moveTo(x, y)); cx.closePath(); }
+function shape(pts, fill, stroke, lw = 8) { poly(pts); if (fill) { cx.fillStyle = fill; cx.fill(); } if (stroke) { cx.strokeStyle = stroke; cx.lineWidth = lw; cx.lineJoin = 'round'; cx.stroke(); } }
+function band(x, y, L, T_, a, fill) { cx.save(); cx.translate(x, y); cx.rotate(a); cx.fillStyle = fill; cx.fillRect(-L / 2, -T_ / 2, L, T_); cx.restore(); }
+const slam = (t, t0, d = .12) => 1 - eo(seg(t, t0, t0 + d));
+function pop(t, t0, d = .18) { return t < t0 ? 0 : back(seg(t, t0, t0 + d), 2.2); }
+function measure(s, size, wt = 700) { cx.save(); cx.font = `${wt} ${size}px K`; const w = cx.measureText(s).width; cx.restore(); return w; }
+const fit = (s, maxW, start, min, wt = 700) => { let z = start; while (z > min && measure(s, z, wt) > maxW) z -= 2; return z; };
+function txt(id, s, x, y, o = {}) {
+  const size = o.size || 60, wt = o.wt || 700;
+  cx.save(); cx.translate(x, y); cx.rotate(o.ang || 0);
+  cx.font = `${wt} ${size}px K`; cx.letterSpacing = (o.ls || 0) + 'px'; cx.textBaseline = 'alphabetic';
+  const tw = cx.measureText(s).width, asc = size * .98, desc = size * .36, pad = o.pad ?? 0;
+  const ax = o.align === 'right' ? -tw : o.align === 'center' ? -tw / 2 : 0;
+  if (o.bg) { cx.fillStyle = o.bg; cx.fillRect(ax - pad, -asc - pad * .6, tw + pad * 2, asc + desc + pad * 1.2); }
+  cx.fillStyle = o.fill || INK; cx.fillText(s, ax, 0);
+  const tr = cx.getTransform(), pts = [[ax, -asc], [ax + tw, -asc], [ax, desc], [ax + tw, desc]].map(([u, v]) => [tr.a * u + tr.c * v + tr.e, tr.b * u + tr.d * v + tr.f]);
+  cx.restore();
+  const box = { x0: Math.min(...pts.map(p => p[0])), y0: Math.min(...pts.map(p => p[1])), x1: Math.max(...pts.map(p => p[0])), y1: Math.max(...pts.map(p => p[1])), w: tw };
+  if (id) TX.push({ id, text: s, ...box });
+  return box;
+}
+function reg(id, text, boxes) { TX.push({ id, text, x0: Math.min(...boxes.map(b => b.x0)), y0: Math.min(...boxes.map(b => b.y0)), x1: Math.max(...boxes.map(b => b.x1)), y1: Math.max(...boxes.map(b => b.y1)) }); }
+const onAxis = (c, x, d = 0) => [x - Math.sin(TH) * d, c[1] + Math.tan(TH) * (x - c[0]) + Math.cos(TH) * d];
+function flash(t, t0, a = .6) { if (t >= t0 && t < t0 + 1.5 / FPS) { cx.fillStyle = `rgba(238,243,241,${a})`; cx.fillRect(0, 0, W, H); } }
+const HITS = [];
+function shake(t) {
+  let x = 0, y = 0;
+  for (const [th, amp] of HITS) { const d = t - th; if (d < 0 || d > .35) continue; const e = Math.exp(-d * 14) * amp; x += Math.sin(d * 90) * e; y += Math.cos(d * 77) * e * .7; }
+  return [x, y];
+}
+// blue wipe: a band at 72 degrees sweeps the frame; the next scene is revealed behind it
+const WIPES = [T.tips, tipStart(2)];
+const WIPE_A = 72 * Math.PI / 180;
+function wipeAt(t) { for (const w0 of WIPES) if (t >= w0 - .25 && t < w0) return [w0, (t - (w0 - .25)) / .25]; return null; }
+const wipeFront = p => lerp(-700, W + 700, eio(p));
+// the area behind the ribbon (it travels right to left, so that is to its right) shows the next scene
+function behindRibbon(X) { const dx = Math.cos(WIPE_A) / Math.sin(WIPE_A) * H / 2; return [[X - dx, 0], [W + 3000, 0], [W + 3000, H], [X + dx, H]]; }
+
+// ============================================================ shared pieces
+const BT = 170;                                       // title band thickness
+function girder(t, t0, ground, id = 'url') {          // the website rides every scene
+  const go = slam(t, t0, .18) * 2400;
+  band(540 + go * Math.cos(TH), 1490 + go * Math.sin(TH), 2600, 92, TH, ground === INK ? ACC : INK);
+  const [ux, uy] = onAxis([540, 1490], 330, 25);
+  txt(t >= t0 ? id : null, C.end.website, ux + go * Math.cos(TH), uy + go * Math.sin(TH), { size: 54, fill: PAPER, ang: TH, ls: 2 });
+}
+function titleBand(t, t0, cy) {
+  const bo = slam(t, t0, .22) * 2400;
+  band(540 - 260 + bo * Math.cos(TH), cy + 58 + 84 + bo * Math.sin(TH), 2600, 16, TH, ACC);
+  band(540 - bo * Math.cos(TH), cy - bo * Math.sin(TH), 2600, BT, TH, ACC);
+}
+function onBand(t, t0, id, s, cy, max = 112) {
+  const size = fit(s, 850, max, 64), o = slam(t, t0, .12) * 900, [tx, ty] = onAxis([540, cy], 112, size * .34);
+  return t >= t0 ? txt(id, s, tx - o * Math.cos(TH), ty - o * Math.sin(TH), { size, fill: PAPER, ang: TH }) : null;
+}
+
+// ============================================================ the wrapping sheet, the box, what goes in it
+const R = mulberry(9);
+const PRINT = []; for (let j = -5; j <= 5; j++) for (let i = -8; i <= 8; i++) PRINT.push([i * 58 + (j & 1) * 29, j * 56, (i + j) & 1]);
+const EDGE = (() => { const pts = [], hw = 410, hh = 268, r = mulberry(41);
+  const side = (ax, ay, bx, by, n) => { for (let i = 0; i < n; i++) { const p = i / n; pts.push([lerp(ax, bx, p) + (r() - .5) * 18, lerp(ay, by, p) + (r() - .5) * 18]); } };
+  side(-hw, -hh, hw, -hh, 26); side(hw, -hh, hw, hh, 18); side(hw, hh, -hw, hh, 26); side(-hw, hh, -hw, -hh, 18); return pts; })();
+function sheet(x, y, s, o = 0) {           // torn wrapping paper on the table: the holiday under the box
+  cx.save(); cx.translate(x + o * Math.cos(TH), y + o * Math.sin(TH)); cx.rotate(TH); cx.scale(s, s);
+  shape(EDGE, PAPER, INK, 6);
+  cx.save(); poly(EDGE); cx.clip();
+  for (const [px, py, k] of PRINT) { cx.fillStyle = ACC; cx.beginPath();
+    if (k) { cx.arc(px, py, 6, 0, 7); }
+    else { cx.moveTo(px, py - 11); cx.lineTo(px + 4, py - 4); cx.lineTo(px + 11, py); cx.lineTo(px + 4, py + 4); cx.lineTo(px, py + 11); cx.lineTo(px - 4, py + 4); cx.lineTo(px - 11, py); cx.lineTo(px - 4, py - 4); cx.closePath(); }
+    cx.fill(); }
+  cx.restore(); cx.restore();
+}
+
+const BW = 720, BH = 412, BD = 56;
+const corners = (B, hw, hh, dy = 0) => [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([u, v]) => [B.x + B.s * (u * Math.cos(TH) - v * Math.sin(TH)), B.y + dy + B.s * (u * Math.sin(TH) + v * Math.cos(TH))]);
+function looseTag(x, y, a, edge) {           // a gift tag left over from the holidays
+  cx.save(); cx.translate(x, y); cx.strokeStyle = edge; cx.lineWidth = 6; cx.lineCap = 'round'; cx.beginPath(); cx.moveTo(0, -34); cx.bezierCurveTo(10, -92, 62, -60, 78, -96); cx.stroke(); cx.rotate(a);
+  shape([[-48, -30], [-22, -58], [22, -58], [48, -30], [48, 66], [-48, 66]], ACC, edge, 7);
+  cx.fillStyle = PAPER; cx.beginPath(); cx.arc(0, -30, 11, 0, 7); cx.fill(); cx.fillRect(-28, 4, 56, 10); cx.fillRect(-28, 28, 38, 10); cx.restore();
+}
+function inBox(B, fn) { cx.save(); cx.translate(B.x, B.y); cx.rotate(TH); cx.scale(B.s, B.s); fn(); cx.restore(); }
+function sides(pts, d, edge) {               // the two faces we can see: front and left, flat and dot-screened
+  const [, , br, bl] = pts, tl = pts[0], dn = ([x, y]) => [x, y + d];
+  for (const f of [[tl, bl, dn(bl), dn(tl)], [bl, br, dn(br), dn(bl)]]) { shape(f, ACC, null); shape(f, DK, null); shape(f, null, edge, 9); }
+}
+function boxBase(B, ground) {
+  const edge = ground === INK ? PAPER : INK, o = corners(B, BW / 2, BH / 2);
+  cx.save(); cx.globalAlpha = .5; shape(o.map(([x, y]) => [x + 30 * B.s, y + (BD + 30) * B.s]), DK); cx.restore();
+  sides(o, BD * B.s, edge);
+  inBox(B, () => {
+    const hw = BW / 2, hh = BH / 2, iw = hw - 30, ih = hh - 30;
+    shape([[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]], ACC, edge, 10);
+    shape([[-iw, -ih], [iw, -ih], [iw, ih], [-iw, ih]], ACC, null);
+    shape([[-iw, -ih], [iw, -ih], [iw, ih], [-iw, ih]], DK, null);
+    shape([[-iw, -ih], [iw, -ih], [iw - 34, -ih + 34], [-iw + 34, -ih + 34]], INK);           // back wall
+    shape([[-iw, -ih], [-iw + 34, -ih + 34], [-iw + 34, ih - 6], [-iw, ih]], INK);           // left wall
+    shape([[-iw, -ih], [iw, -ih], [iw, ih], [-iw, ih]], null, INK, 8);
+  });
+}
+function accCharger(x, y) {                  // the charger and its cable
+  cx.save(); cx.translate(x, y); cx.lineCap = 'round'; cx.lineJoin = 'round';
+  cx.strokeStyle = PAPER; cx.lineWidth = 24; const cable = () => { cx.beginPath(); cx.moveTo(-6, 4); cx.bezierCurveTo(-90, -70, -96, 64, -30, 44); cx.bezierCurveTo(30, 26, -50, -22, -48, 18); cx.stroke(); };
+  cable(); cx.strokeStyle = INK; cx.lineWidth = 11; cable();
+  cx.fillStyle = PAPER; cx.strokeStyle = INK; cx.lineWidth = 8;
+  cx.fillRect(-8, -38, 76, 76); cx.strokeRect(-8, -38, 76, 76);
+  cx.fillStyle = DB; cx.fillRect(34, -34, 30, 68);
+  cx.fillStyle = PAPER; for (const py of [-20, 8]) { cx.fillRect(68, py, 26, 12); cx.strokeRect(68, py, 26, 12); }
+  cx.restore();
+}
+function accStrap(x, y) {                    // the neck strap, coiled
+  cx.save(); cx.translate(x, y); cx.lineCap = 'butt';
+  const loop = () => { cx.beginPath(); cx.ellipse(-4, 2, 66, 40, -.18, 0, 7); cx.stroke(); cx.beginPath(); cx.ellipse(10, -6, 50, 30, .22, 0, 7); cx.stroke(); };
+  cx.strokeStyle = INK; cx.lineWidth = 34; loop(); cx.strokeStyle = PAPER; cx.lineWidth = 22; loop(); cx.strokeStyle = ACC; cx.lineWidth = 6; loop();
+  cx.fillStyle = PAPER; cx.strokeStyle = INK; cx.lineWidth = 7;
+  for (const [px, py, a] of [[58, 34, .5], [-72, 30, -.6]]) { cx.save(); cx.translate(px, py); cx.rotate(a); cx.fillRect(-20, -15, 40, 30); cx.strokeRect(-20, -15, 40, 30); cx.fillStyle = INK; cx.fillRect(-6, -5, 12, 10); cx.restore(); }
+  cx.restore();
+}
+function camAt(x, y, w) { const k = w / CAM.sw; cx.drawImage(CAM.c, x - (CAM.sw / 2 + CAM.pad) * k, y - (CAM.sh / 2 + CAM.pad) * k, CAM.c.width * k, CAM.c.height * k); }
+const ITEMS = [
+  { x: -154, y: 4, w: 300, h: 232, draw: () => camAt(-154, 4, 286), kind: 'cam' },
+  { x: 206, y: -88, w: 168, h: 122, draw: () => accCharger(198, -88), kind: 'plug' },
+  { x: 206, y: 88, w: 168, h: 122, draw: () => accStrap(206, 88), kind: 'strap' },
+];
+function mini(kind) {                         // tiny picture on each parcel's tag: what is inside
+  cx.strokeStyle = INK; cx.fillStyle = INK; cx.lineWidth = 6; cx.lineJoin = 'round'; cx.lineCap = 'round';
+  if (kind === 'cam') { cx.strokeRect(-24, -10, 48, 28); cx.beginPath(); cx.moveTo(12, -10); cx.lineTo(22, -24); cx.moveTo(-15, 0); cx.lineTo(3, 0); cx.moveTo(-15, 9); cx.lineTo(3, 9); cx.stroke(); cx.beginPath(); cx.arc(13, 4, 5, 0, 7); cx.fill(); }
+  else if (kind === 'plug') { cx.strokeRect(-14, -10, 28, 24); cx.beginPath(); cx.moveTo(-7, -10); cx.lineTo(-7, -22); cx.moveTo(7, -10); cx.lineTo(7, -22); cx.moveTo(0, 14); cx.lineTo(0, 24); cx.stroke(); }
+  else { cx.beginPath(); cx.ellipse(0, 2, 24, 14, -.2, 0, 7); cx.stroke(); cx.beginPath(); cx.ellipse(2, -3, 17, 9, .25, 0, 7); cx.stroke(); }
+}
+function parcel(it, tagS = 1) {               // one thing, wrapped on its own: folds, twine, a tag
+  const { x, y, w, h } = it, hw = w / 2, hh = h / 2, c = 16;
+  cx.save(); cx.translate(x, y);
+  const out = [[-hw + c, -hh], [hw - c, -hh], [hw, -hh + c], [hw, hh - c], [hw - c, hh], [-hw + c, hh], [-hw, hh - c], [-hw, -hh + c]];
+  shape(out.map(([u, v]) => [u + 12, v + 16]), DK);
+  shape(out, PAPER, INK, 8);
+  shape([[-hw, -hh + c], [-8, 0], [-hw, hh - c]], DB, INK, 4);
+  shape([[hw, -hh + c], [8, 0], [hw, hh - c]], null, INK, 4);
+  shape([[-hw + c, -hh], [0, -6], [hw - c, -hh]], null, INK, 4);
+  if (false) {                                 // (camera only) the folds keep the shape of what is inside: top prism and lens
+    shape([[-44, -hh], [-30, -hh - 30], [30, -hh - 30], [44, -hh]], PAPER, INK, 7);
+    shape([[-hw + 40, -hh], [-hw + 46, -hh - 14], [-hw + 88, -hh - 14], [-hw + 94, -hh]], PAPER, INK, 7);
+    cx.beginPath(); cx.arc(8, 6, 84, 0, 7); cx.fillStyle = PAPER; cx.fill(); cx.strokeStyle = INK; cx.lineWidth = 6; cx.stroke();
+    cx.beginPath(); cx.arc(8, 6, 84, -.5, 2.2); cx.arc(8, 6, 58, 2.2, -.5, true); cx.closePath(); cx.fillStyle = DB; cx.fill();
+    cx.beginPath(); cx.arc(8, 6, 46, 0, 7); cx.stroke();
+  }
+  cx.strokeStyle = INK; cx.lineWidth = 6; cx.beginPath(); cx.moveTo(-hw, 6); cx.lineTo(hw, -6); cx.moveTo(10, -hh); cx.lineTo(-10, hh); cx.stroke();
+  cx.lineWidth = 6; for (const s of [-1, 1]) { cx.beginPath(); cx.ellipse(s * 17, -8, 17, 9, s * -.5, 0, 7); cx.stroke(); }
+  if (tagS > 0) { cx.save(); cx.translate(hw * .52, hh * .42); cx.scale(tagS, tagS); cx.rotate(.14);
+    shape([[-38, -20], [-20, -38], [20, -38], [38, -20], [38, 38], [-38, 38]], PAPER, INK, 6); mini(it.kind); cx.restore(); }
+  cx.restore();
+}
+function wrapping(it, p) {                    // the paper folds over the thing, side by side
+  const { x, y, w, h } = it, hw = w / 2, hh = h / 2;
+  if (p <= 0) { it.draw(); return; }
+  if (p >= 1) { parcel(it); return; }
+  const s = back(seg(p, 0, .18), 1.6), shrink = 1 - eio(seg(p, .82, 1));
+  cx.save(); cx.translate(x, y);
+  if (shrink > 0) { const a = lerp(1, 1 + .36 * s, shrink); shape([[-hw * a, -hh * a], [hw * a, -hh * a], [hw * a, hh * a], [-hw * a, hh * a]], PAPER, INK, 6); }
+  cx.restore();
+  it.draw();
+  cx.save(); cx.translate(x, y);
+  const flap = (a, b, far, k0) => { const q = eio(seg(p, k0, k0 + .2)); if (q <= 0) return;
+    const apex = [lerp(far[0], -far[0] * .06, q), lerp(far[1], -far[1] * .06, q)];
+    if (q > .12) { shape([a, b, apex], PAPER, INK, 6); shape([a, b, apex], k0 === .18 ? DB : null, null); } };
+  flap([-hw, -hh], [-hw, hh], [-hw * 1.4, 0], .18);
+  flap([hw, -hh], [hw, hh], [hw * 1.4, 0], .34);
+  flap([-hw, hh], [hw, hh], [0, hh * 1.45], .50);
+  flap([-hw, -hh], [hw, -hh], [0, -hh * 1.45], .66);
+  cx.restore();
+  if (p > .84) { cx.save(); cx.globalAlpha = seg(p, .84, 1); parcel(it, 0); cx.restore(); }
+}
+// crumpled paper and bubble wrap for the gaps
+const WR = mulberry(31);
+const WADS = [[54, -112, 60], [62, 108, 60], [58, -2, 56], [-268, -142, 44], [-176, -150, 42], [-84, -144, 46], [2, -154, 36], [-312, -46, 34], [-314, 66, 36], [316, -100, 34], [318, 6, 38], [316, 108, 34], [168, 2, 36], [248, -2, 34], [-302, 150, 38], [136, 156, 30]]
+  .map(([x, y, r]) => ({ x, y, r, v: [...Array(13)].map((_, i) => (i % 2 ? .8 : .96) + WR() * .24), a: WR() * 6 }));
+function wad(w, s) {                          // a ball of crumpled paper: jagged edge, folded facets, creases
+  if (s <= 0) return;
+  cx.save(); cx.translate(w.x, w.y); cx.scale(s, s); cx.rotate(w.a);
+  const n = w.v.length, P = w.v.map((q, i) => [Math.cos(i / n * 6.283) * w.r * q, Math.sin(i / n * 6.283) * w.r * q]);
+  shape(P, PAPER, INK, 6);
+  const c = [w.r * .12, -w.r * .08];
+  shape([c, P[1], P[2], P[3]], DB); shape([c, P[5], P[6]], DK); shape([c, P[8], P[9], P[10]], DB);
+  cx.strokeStyle = INK; cx.lineWidth = 4; cx.lineJoin = 'miter'; cx.beginPath();
+  for (const k of [0, 4, 7, 11]) { cx.moveTo(...c); cx.lineTo(P[k][0] * .55 + P[(k + 2) % n][1] * .12, P[k][1] * .55 - P[(k + 2) % n][0] * .12); cx.lineTo(...P[k]); }
+  cx.stroke();
+  cx.restore();
+}
+function bubbleStrip(s) {
+  if (s <= 0) return;
+  cx.save(); cx.translate(-140, 150); cx.scale(s, s);
+  cx.fillStyle = PAPER; cx.fillRect(-130, -24, 260, 48); cx.strokeStyle = INK; cx.lineWidth = 5; cx.strokeRect(-130, -24, 260, 48);
+  cx.lineWidth = 4; for (let k = 0; k < 9; k++) for (let j = 0; j < 2; j++) { cx.fillStyle = ACC; cx.beginPath(); cx.arc(-112 + k * 28 + (j ? 7 : 0), -11 + j * 22, 8, 0, 7); cx.stroke(); }
+  cx.restore();
+}
+// S = the state of the one packing job: { lift, wrap[3], wads, wob, t }
+function contents(B, S) {
+  const L = S.lift || 0;
+  inBox(B, () => {
+    if (S.wads > 0) { bubbleStrip(back(clamp(S.wads / 3), 1.4)); WADS.forEach((w, k) => wad(w, pop(S.wads, k * .9, 1.6))); }
+    ITEMS.forEach((it, k) => {
+      const lk = Array.isArray(L) ? L[k] : L;
+      const wob = (S.wob || 0) * Math.sin(S.t * 19 + k * 2.3);
+      cx.save();
+      if (lk > 0) { cx.save(); cx.globalAlpha = .7 * Math.min(1, lk); shape([[it.x - it.w * .42, it.y - it.h * .22], [it.x + it.w * .36, it.y - it.h * .22], [it.x + it.w * .36, it.y + it.h * .4], [it.x - it.w * .42, it.y + it.h * .4]], INK); cx.restore(); }
+      cx.translate(it.x + wob * 70 - 30 * lk, it.y - 104 * lk); cx.rotate(wob); cx.scale(1 + .16 * lk, 1 + .16 * lk); cx.translate(-it.x, -it.y);
+      wrapping(it, (S.wrap || [0, 0, 0])[k]);
+      cx.restore();
+      if (Math.abs(S.wob || 0) > .012) { cx.strokeStyle = PAPER; cx.lineWidth = 9; cx.lineCap = 'round';
+        for (const sd of [-1, 1]) for (const rr of [20, 40]) { cx.beginPath(); cx.arc(it.x + sd * it.w / 2, it.y, rr, sd > 0 ? -.65 : Math.PI - .65, sd > 0 ? .65 : Math.PI + .65); cx.stroke(); } }
+    });
+  });
+}
+// ---- the lid and the tape
+function lid(B, ground, dx, dy, lift) {
+  const edge = ground === INK ? PAPER : INK, L = { x: B.x + dx * B.s, y: B.y + (dy - 80 * lift) * B.s, s: B.s * (1 + .1 * lift) };
+  const hw = BW / 2 + 16, hh = BH / 2 + 16, o = corners(L, hw, hh);
+  if (lift > .01) { cx.save(); cx.globalAlpha = .6 * lift; shape(corners({ x: B.x + dx * B.s + 40, y: B.y + 40, s: B.s }, hw, hh), DK); cx.restore(); }
+  sides(o, 44 * L.s, edge);
+  inBox(L, () => { shape([[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]], ACC, edge, 10);
+    shape([[hw * .2, -hh], [hw, -hh], [hw, hh], [-hw * .12, hh]], DK);
+    cx.strokeStyle = PAPER; cx.lineWidth = 5; cx.strokeRect(-hw + 26, -hh + 26, hw * 2 - 52, hh * 2 - 52); });
+}
+function tapeStrip(len) {                      // drawn along x, centred
+  const h = 37, x = len / 2, z = [];
+  z.push([-x, -h], [x, -h]); for (let i = 1; i <= 6; i++) z.push([x - (i % 2 ? 14 : 0), -h + i * h / 3]);
+  z.push([-x, h]); for (let i = 1; i < 6; i++) z.push([-x + (i % 2 ? 14 : 0), h - i * h / 3]);
+  shape(z, PAPER, INK, 5);
+  cx.fillStyle = DB; cx.fillRect(-x + 18, -h + 10, len - 36, h * 2 - 20);
+}
+const TAPES = [{ x: 0, y: 0, len: BW + 76, rot: 0 }, { x: -250, y: 0, len: BH + 60, rot: Math.PI / 2 }, { x: 250, y: 0, len: BH + 60, rot: Math.PI / 2 }];
+function tapes(B, ground, on) {
+  const edge = ground === INK ? PAPER : INK;
+  TAPES.forEach((tp, k) => {
+    const s = on[k]; if (!s) return;
+    if (tp.rot) {                              // the strip wraps down over the front face
+      const at = (u, v) => [B.x + B.s * (u * Math.cos(TH) - v * Math.sin(TH)), B.y + B.s * (u * Math.sin(TH) + v * Math.cos(TH))];
+      const a = at(tp.x - 37, BH / 2 + 16), b = at(tp.x + 37, BH / 2 + 16), d = 46 * B.s;
+      shape([a, b, [b[0], b[1] + d], [a[0], a[1] + d]], PAPER, edge, 5);
+    }
+    inBox(B, () => { cx.translate(tp.x, tp.y); cx.rotate(tp.rot); const z = 1 + (1 - Math.min(1, s)) * .5; cx.scale(z, z); tapeStrip(tp.len * Math.min(1, s * 1.05)); });
+  });
+}
+function check(x, y, s) {                    // the blue check mark, stamped
+  if (s <= 0) return;
+  cx.save(); cx.translate(x, y); cx.scale(s, s);
+  cx.fillStyle = ACC; cx.beginPath(); cx.arc(0, 0, 76, 0, 7); cx.fill(); cx.strokeStyle = PAPER; cx.lineWidth = 9; cx.stroke();
+  cx.lineWidth = 19; cx.lineCap = 'round'; cx.lineJoin = 'round';
+  cx.beginPath(); cx.moveTo(-34, 2); cx.lineTo(-8, 28); cx.lineTo(38, -26); cx.stroke(); cx.restore();
+}
+function addressLabel(B, s, ring) {           // plain bars only: the address is checked, never shown
+  if (s <= 0) return;
+  inBox(B, () => {
+    cx.save(); cx.translate(-4, -108); cx.scale(s, s);
+    cx.fillStyle = PAPER; cx.fillRect(-160, -64, 320, 128); cx.strokeStyle = INK; cx.lineWidth = 7; cx.strokeRect(-160, -64, 320, 128);
+    cx.fillStyle = ACC; cx.beginPath(); cx.moveTo(-112, 36); cx.bezierCurveTo(-166, -26, -130, -46, -112, -46); cx.bezierCurveTo(-94, -46, -58, -26, -112, 36); cx.fill();
+    cx.fillStyle = PAPER; cx.beginPath(); cx.arc(-112, -18, 12, 0, 7); cx.fill();
+    cx.fillStyle = INK; cx.fillRect(-58, -38, 188, 16); cx.fillRect(-58, -6, 150, 16); cx.fillRect(-58, 26, 112, 16);
+    cx.restore();
+    if (ring > 0) { cx.strokeStyle = PAPER; cx.lineWidth = 11; cx.lineCap = 'round'; cx.beginPath(); cx.ellipse(-4, -108, 196, 100, 0, -2.4, -2.4 + ring * Math.PI * 2.06); cx.stroke(); }
+  });
+}
+function photoPrint(x, y, s) {                // the record of what went in: one print of the whole set
+  if (s <= 0) return;
+  cx.save(); cx.translate(x, y); cx.scale(s, s); cx.rotate(.12);
+  cx.fillStyle = DK; cx.fillRect(-106, -88, 232, 204);
+  cx.fillStyle = PAPER; cx.fillRect(-118, -102, 232, 204); cx.strokeStyle = INK; cx.lineWidth = 7; cx.strokeRect(-118, -102, 232, 204);
+  cx.fillStyle = ACC; cx.fillRect(-102, -86, 200, 140); cx.fillStyle = DK; cx.fillRect(-102, -86, 200, 140);
+  camAt(-42, -16, 98);
+  cx.save(); cx.translate(52, -48); cx.scale(.48, .48); accCharger(0, 0); cx.restore();
+  cx.save(); cx.translate(52, 18); cx.scale(.48, .48); accStrap(0, 0); cx.restore();
+  cx.fillStyle = INK; cx.fillRect(-102, 70, 112, 13);
+  cx.restore();
+}
+function viewfinder(B, x, y, w, h, t, tk) {   // shutter: corners snap onto what is being photographed
+  if (t < tk || t > tk + .5) return;
+  const k = 1 + .14 * slam(t, tk, .12);
+  inBox(B, () => {
+    cx.translate(x - 30, y - 104); cx.scale(k, k);
+    if (t < tk + 2 / FPS) { cx.fillStyle = 'rgba(238,243,241,.75)'; cx.fillRect(-w / 2, -h / 2, w, h); }
+    const L = 52;
+    for (const [col, lw] of [[INK, 22], [PAPER, 11]]) { cx.strokeStyle = col; cx.lineWidth = lw; cx.lineCap = 'square';
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const px = sx * w / 2, py = sy * h / 2; cx.beginPath(); cx.moveTo(px - sx * L, py); cx.lineTo(px, py); cx.lineTo(px, py - sy * L); cx.stroke(); } }
+  });
+}
+const BOX = { x: 575, y: 890, s: 1 };
+const TAPE_T = [2.3, 2.75, 3.2];
+// the job at time d (seconds into tip i)
+function packing(i, d, B, ground, t) {
+  const S = { t };
+  if (i === 0) S.lift = [0, 1, 2].map(k => 1 - eio(seg(d, 3.1 + k * .25, 3.6 + k * .25)));
+  if (i === 1) S.wrap = [seg(d, 1.0, 2.25), seg(d, 2.4, 3.25), seg(d, 3.4, 4.25)];
+  if (i >= 2) S.wrap = [1, 1, 1];
+  if (i === 2) { S.wads = clamp((d - 1.0) / .125, 0, 16); S.wob = d < .35 ? 0 : .06 * (1 - eio(seg(d, 1.2, 3.0))) * seg(d, .35, .5); }
+  if (i === 3) S.wads = 16;
+  boxBase(B, ground);
+  contents(B, S);
+  if (i === 0) {
+    viewfinder(B, -154, 4, 388, 304, d, 1.2);
+    viewfinder(B, 206, 0, 226, 344, d, 1.75);
+    const s = pop(d, 2.25, .22); photoPrint(862, 1118, s);
+  }
+  if (i === 2) check(918, 672, pop(d, 3.5));
+  if (i === 3) {
+    if (d >= .9) {
+      const come = eio(seg(d, .9, 1.55)), drop = eio(seg(d, 1.55, 1.875));
+      lid(B, ground, (1 - come) * 1100, -(1 - come) * 357, 1 - drop);
+    }
+    tapes(B, ground, TAPE_T.map(tk => pop(d, tk, .14)));
+    addressLabel(B, pop(d, 4.0, .2), eo(seg(d, 4.5, 4.95)));
+    check(918, 700, pop(d, 5.0));
+  }
+}
+
+// ============================================================ hook 0–4: the open box, the product above it, a ribbon
+const HB = { x: 610, y: 1185, s: .84 };
+const HOOKBAND = 520;
+function line2(t, t0, s, cy, id) {            // the highlighted words on the sun block, on the same axis
+  const size = fit(s, 640, 150, 90), o = slam(t, t0, .1) * 1000, [x, y] = onAxis([540, cy], 112, 270);
+  return t >= t0 ? txt(id, s, x - o * Math.cos(TH), y - o * Math.sin(TH), { size, fill: INK, bg: SUN, pad: 28, ang: TH }) : null;
+}
+function ribbonSweep(t, t0, x, y) {
+  const p = eo(seg(t, t0, t0 + .5)); if (p <= 0) return;
+  cx.save(); cx.translate(x, y); cx.rotate(TH);
+  const x0 = -900, x1 = lerp(-900, 900, p);
+  cx.fillStyle = INK; cx.fillRect(x0, -40, x1 - x0, 80);
+  cx.fillStyle = DP; cx.fillRect(x0, -15, x1 - x0, 30);
+  const s = pop(t, t0 + .5, .2);
+  if (s > 0) { cx.translate(-356, 0); cx.scale(s, s);
+    for (const m of [-1, 1]) {
+      shape([[m * 6, 6], [m * 70, 96], [m * 46, 92], [m * 30, 118], [m * -4, 26]], ACC, INK, 7);
+      shape([[m * 8, -10], [m * 62, -82], [m * 124, -74], [m * 130, -10], [m * 82, 18], [m * 10, 14]], ACC, INK, 8);
+      shape([[m * 26, -6], [m * 70, -50], [m * 104, -46], [m * 74, -8]], INK, null);
+    }
+    shape([[-28, -30], [28, -30], [36, 28], [-36, 28]], ACC, INK, 8); }
+  cx.restore();
+}
+function SHook(t) {
+  cx.fillStyle = PAPER; cx.fillRect(0, 0, W, H);
+  sheet(HB.x, HB.y, HB.s * 1.02);
+  ribbonSweep(t, .75, 520, 1215);
+  boxBase(HB, PAPER);
+  contents(HB, { t, lift: 1.08 + .07 * Math.sin(t * Math.PI) });
+  titleBand(t, 0, HOOKBAND);
+  const [l1, l2] = C.hook.lines, boxes = [];
+  const a = onBand(t, .25, null, l1, HOOKBAND, 128); if (a) boxes.push(a);
+  const b = line2(t, .5, l2, HOOKBAND, null); if (b) boxes.push(b);
+  if (t >= .5) reg('hook', C.hook.lines.join(' '), boxes);
+  if (t >= 1.0) { const o = slam(t, 1.0, .12) * 500; txt('hlabel', C.label, 70 - o, 252, { size: 40, wt: 600, fill: PAPER, bg: INK, pad: 14 }); }
+  girder(t, .75, PAPER);
+  for (let i = 0; i < N; i++) { const p = eo(seg(t, 1.5 + i * .125, 1.7 + i * .125)); cx.fillStyle = INK; cx.fillRect(60 + i * 245, 110, 225 * p, 14); }
+}
+
+// ============================================================ tips
+const TIPBAND = 500;
+function STip(t, i) {
+  const t0 = tipStart(i), tip = C.tips[i], ground = i % 2 ? INK : PAPER, fg = ground === INK ? PAPER : INK;
+  cx.fillStyle = ground; cx.fillRect(0, 0, W, H);
+  sheet(BOX.x, BOX.y, 1, slam(t, t0 + .06, .16) * 1500);
+  looseTag(132, 838, -.3, fg);
+  packing(i, t - t0, BOX, ground, t);
+  titleBand(t, t0, TIPBAND);
+  onBand(t, t0 + .25, 'title' + i, tip.title, TIPBAND);
+  const no = slam(t, t0, .1);
+  cx.fillStyle = SUN; cx.fillRect(60 - no * 700, 160, 300, 250);
+  txt('num' + i, NUM.at[i].s, NUM.at[i].x - no * 700, NUM.at[i].y, { size: NUM.size, fill: INK, ls: -6 });
+  if (t >= t0 + .25) { const o = slam(t, t0 + .25, .12) * 700; txt('label' + i, C.label, 408 + o, 236, { size: 36, wt: 600, fill: ground, bg: fg, pad: 12 }); }
+  if (t >= t0 + .375) {
+    const o = slam(t, t0 + .375, .12) * 1000, size = fit(tip.body, 800, 48, 36, 600);
+    txt('body' + i, tip.body, 82 - o, 1320, { size, wt: 600, fill: ground, bg: fg, pad: 22 });
+  }
+  girder(t, t0 + .5, ground);
+  for (let k = 0; k < N; k++) { cx.fillStyle = k < i ? ACC : (ground === INK ? 'rgba(238,243,241,.25)' : 'rgba(16,41,45,.2)'); cx.fillRect(60 + k * 245, 110, 225, 14); if (k === i) { cx.fillStyle = ACC; cx.fillRect(60 + k * 245, 110, 225 * eo(seg(t, t0, t0 + TIP)), 14); } }
+  flash(t, t0, .5);
+}
+
+// ============================================================ silence, end card
+function SSilence() { cx.fillStyle = INK; cx.fillRect(0, 0, W, H); cx.fillStyle = ACC; cx.beginPath(); cx.arc(540, 960, 16, 0, 7); cx.fill(); }
+function packedBox(B) {                        // the same box, closed and taped, a gift tag tied on
+  boxBase(B, PAPER); lid(B, PAPER, 0, 0, 0); tapes(B, PAPER, [1, 1, 1]); addressLabel(B, 1, 0);
+  inBox(B, () => { cx.strokeStyle = INK; cx.lineWidth = 7; cx.beginPath(); cx.moveTo(232, -20); cx.quadraticCurveTo(160, 20, 112, 70); cx.stroke();
+    cx.translate(92, 108); cx.rotate(.3); shape([[-66, -30], [-36, -62], [36, -62], [66, -30], [66, 62], [-66, 62]], PAPER, INK, 8);
+    cx.fillStyle = ACC; cx.beginPath(); cx.arc(0, -30, 13, 0, 7); cx.fill(); cx.fillStyle = INK; cx.fillRect(-40, 8, 80, 11); cx.fillRect(-40, 32, 54, 11); });
+}
+function SEnd(t) {
+  const t0 = T.end, lt = t - t0;
+  cx.fillStyle = PAPER; cx.fillRect(0, 0, W, H);
+  const wo = slam(t, t0, .2);
+  cx.fillStyle = ACC; poly([[-60, H + 200 + wo * 800], [1300 - wo * 1400, 1150 + wo * 800], [1300 - wo * 1400, 1330 + wo * 800], [-60, H + 600]]); cx.fill();
+  if (LOGO) { const h = 270, w = LOGO.width * h / LOGO.height; cx.drawImage(LOGO, 540 - w / 2, 170, w, h); }
+  const so = slam(t, t0 + .25, .16) * 1200;
+  cx.save(); cx.translate(540 + so, 590); cx.rotate(-4 * Math.PI / 180);
+  const sw = 940, sh = SITE ? sw * SITE.height / SITE.width : 110;
+  cx.fillStyle = INK; cx.fillRect(-sw / 2 - 12, -sh / 2 - 12, sw + 24, sh + 24);
+  if (SITE) cx.drawImage(SITE, -sw / 2, -sh / 2, sw, sh);
+  if (lt >= .75) { const p = eo(seg(lt, .75, 1.1)); cx.strokeStyle = ACC; cx.lineWidth = 12; cx.lineCap = 'round';
+    cx.beginPath(); cx.ellipse(sw / 2 - 165, 0, 190, 78, 0, 3.4, 3.4 + p * 2 * Math.PI * 1.05); cx.stroke(); }
+  cx.restore();
+  const go = slam(t, t0 + .5, .14) * 2400;
+  band(540 + go * Math.cos(TH), 850 + go * Math.sin(TH), 2600, 130, TH, INK);
+  if (t >= t0 + .5) { const [ux, uy] = onAxis([540, 850], 90, 34); txt('eurl', C.end.website, ux + go * Math.cos(TH), uy + go * Math.sin(TH), { size: 84, fill: PAPER, ang: TH, ls: 2 }); }
+  const s = pop(t, t0 + .625, .2);
+  if (s > 0) packedBox({ x: 512, y: 1142, s: .49 * s });
+  if (t >= t0 + .5) { const o = slam(t, t0 + .5, .12) * 900, size = fit(C.end.cta, 640, 68, 40);
+    txt('cta', C.end.cta, 92 - o, 1410, { size, fill: INK, bg: SUN, pad: 28 }); }
+  if (MASCOT && t >= t0 + .75) { const h = 300, w = MASCOT.width * h / MASCOT.height, land = eo(seg(t, t0 + .75, t0 + .95)); cx.drawImage(MASCOT, 1000 - w, 1045 - (1 - land) * 260, w, h); }
+}
+
+// ============================================================ timeline
+const SHOTS = [[0, T.tips, SHook], ...C.tips.map((_, i) => [tipStart(i), tipStart(i + 1), t => STip(t, i)]), [T.silence, T.end, SSilence], [T.end, DUR + 1, SEnd]];
+const shotAt = t => SHOTS.find(s => t >= s[0] && t < s[1]) || SHOTS[SHOTS.length - 1];
+HITS.push([0, 14], [.25, 6], [.5, 9], [T.end, 18], [T.end + .5, 8]);
+for (let i = 0; i < N; i++) HITS.push([tipStart(i), 10], [tipStart(i) + .25, 5], [tipStart(i) + .375, 4]);
+
+// ============================================================ cover (?cover=1): the thumbnail, hook inside y 240..1680
+const COVER = new URLSearchParams(location.search).get('cover') === '1';
+function SCover() {
+  const CB = { x: 628, y: 1228, s: .74 }, cy = 690;
+  cx.fillStyle = PAPER; cx.fillRect(0, 0, W, H);
+  if (LOGO) { const h = 200, w = LOGO.width * h / LOGO.height; cx.drawImage(LOGO, 60, 262, w, h); }   // upright, untouched
+  sheet(CB.x, CB.y, CB.s * 1.02);
+  boxBase(CB, PAPER);
+  contents(CB, { t: 0, lift: [.8, 0, 0], wrap: [0, 1, 1], wads: 9 });      // the key action: the camera going in
+  titleBand(5, 0, cy);
+  const [l1, l2] = C.hook.lines;
+  onBand(5, 0, 'c1', l1, cy, 128); line2(5, 0, l2, cy, 'c2');
+  girder(5, 0, PAPER);
+}
+function render(t) {
+  if (COVER) { TX = []; cx.setTransform(1, 0, 0, 1, 0, 0); SCover(); cx.globalCompositeOperation = 'multiply'; cx.globalAlpha = .5; cx.drawImage(fibre, 0, 0); cx.globalAlpha = 1; cx.globalCompositeOperation = 'source-over'; return; }
+  TX = [];
+  const [sx, sy] = shake(t);
+  cx.setTransform(1, 0, 0, 1, sx, sy);
+  const w = wipeAt(t);
+  if (w) {
+    const [w0, p] = w, xc = wipeFront(p);
+    shotAt(w0 - 1e-3)[2](t);
+    const keep = TX; TX = [];
+    cx.save(); poly(behindRibbon(W - xc)); cx.clip(); shotAt(w0 + 1e-3)[2](t); cx.restore();
+    TX = keep;
+    band(W - xc, H / 2, 220, 4000, WIPE_A - Math.PI / 2, ACC);
+  } else shotAt(t)[2](t);
+  cx.setTransform(1, 0, 0, 1, 0, 0);
+  cx.globalCompositeOperation = 'multiply'; cx.globalAlpha = .5; cx.drawImage(fibre, 0, 0); cx.globalAlpha = 1;
+  cx.globalCompositeOperation = 'source-over';
+}
+
+// ============================================================ events (sound cues), exported by events.mjs
+const EV = [];
+const ev = (t, type, o = {}) => EV.push({ t: +t.toFixed(4), type, ...o });
+const hit = (t, amp) => HITS.push([t, amp]);
+ev(0, 'slam', { g: 1 }); ev(.25, 'window'); ev(.25, 'type', { g: .8 }); ev(.5, 'stamp', { g: 1 }); ev(.75, 'girder'); ev(.75, 'ribbon'); ev(1.0, 'type', { g: .4 });
+for (let i = 0; i < N; i++) ev(1.5 + i * .125, 'cell', { k: i });
+for (const w0 of WIPES) ev(w0 - .25, 'wipe');
+for (let i = 0; i < N; i++) {
+  const t0 = tipStart(i), a = C.tips[i].action;
+  ev(t0, 'stamp', { g: 1, k: i }); ev(t0 + .0625, 'paper'); ev(t0 + .25, 'type', { g: .7 }); ev(t0 + .375, 'type', { g: .5 });
+  ev(t0 + .5, 'girder'); ev(t0, 'step', { k: i });
+  if (a === 'photo') { ev(t0 + 1.2, 'shutter', { k: 0 }); ev(t0 + 1.75, 'shutter', { k: 1 }); ev(t0 + 2.25, 'pop', { k: 2 }); hit(t0 + 2.25, 5);
+    [0, 1, 2].forEach(k => { ev(t0 + 3.1 + k * .25, 'lower', { k }); ev(t0 + 3.6 + k * .25, 'land', { k }); hit(t0 + 3.6 + k * .25, k ? 4 : 9); }); }
+  if (a === 'wrap') { [[1.0, 1.25], [2.4, .85], [3.4, .85]].forEach(([s, d], k) => { [.18, .34, .5, .66].forEach(f => ev(t0 + s + f * d, 'rustle', { k })); ev(t0 + s + d, 'tie', { k }); hit(t0 + s + d, 4); }); }
+  if (a === 'fill') { ev(t0 + .5, 'rattle', { d: 2.0 }); for (let k = 0; k < 16; k += 1) ev(t0 + 1.0 + k * .125, 'crumple', { k }); ev(t0 + 3.5, 'pop', { k: 5 }); hit(t0 + 3.5, 6); }
+  if (a === 'seal') { ev(t0 + .9, 'lidfly'); ev(t0 + 1.875, 'lid'); hit(t0 + 1.875, 16); TAPE_T.forEach((d, k) => { ev(t0 + d, 'tape', { k }); hit(t0 + d, 9); });
+    ev(t0 + 4.0, 'stamp', { g: .7 }); hit(t0 + 4.0, 5); ev(t0 + 4.5, 'marker', { d: .45 }); ev(t0 + 5.0, 'pop', { k: 6 }); hit(t0 + 5.0, 5); }
+}
+ev(T.silence, 'silence'); ev(T.end, 'final'); ev(T.end + .25, 'paper'); ev(T.end + .5, 'slam', { g: .8 }); ev(T.end + .625, 'pop', { k: 3 }); ev(T.end + .75, 'marker', { d: .35 }); ev(T.end + .75, 'land');
+
+window.DUR = DUR; window.EV = EV;
+window.render = render;
+window.TEXTS = t => { render(t); return TX; };
+window.READY = true;
+render(0);
+</script></body></html>

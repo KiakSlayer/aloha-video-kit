@@ -1,0 +1,16 @@
+# your videos, recordings and the downloaded tools stay on your computer
+/working/*
+!/working/.gitkeep
+/motion-lemo/*
+!/motion-lemo/_style/
+!/motion-lemo/261217-s3-escrow/
+!/motion-lemo/261227-xmas9-packing/
+/motion-lemo/**/out/
+/motion-lemo/**/stills/
+/motion-lemo/**/events.json
+/motion-lemo/**/audio/fx/
+__pycache__/
+.DS_Store
+.claude/settings.local.json
+.env
+.cc-writes
